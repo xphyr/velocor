@@ -100,6 +100,26 @@ func iscsiadm(ctx context.Context, args ...string) *exec.Cmd {
 	return exec.CommandContext(ctx, "nsenter", full...)
 }
 
+// iscsiadm keeps its configuration in files that it rewrites in place without locking them,
+// while node operations are only serialized per volume: two volumes staged at once on one node
+// made one `iscsiadm -m iface -o update` read the iface file half-written ("not a valid iSCSI
+// interface configuration file", exit 7). So writes are serialized: the iface by
+// iscsiIfaceMu, and discovery, which rewrites the portal's send_targets entry and creates its
+// node records, per portal (a portal that hangs only holds up attaches through that portal).
+// Logins stay outside the locks: they only read records, which discovery (-o new) no longer
+// rewrites once they exist.
+var (
+	iscsiIfaceMu   sync.Mutex
+	iscsiPortalMus sync.Map // portal -> *sync.Mutex
+)
+
+func lockISCSIPortal(portal string) (unlock func()) {
+	m, _ := iscsiPortalMus.LoadOrStore(portal, new(sync.Mutex))
+	mu := m.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
+}
+
 // iscsiIface returns the dedicated open-iscsi interface used for an initiator IQN, creating
 // it on first use. Logging in through our own iface avoids rewriting the host's global
 // /etc/iscsi/initiatorname.iscsi, which other iSCSI users on the node depend on.
@@ -109,20 +129,35 @@ func iscsiIface(ctx context.Context, initiatorIQN string) (string, error) {
 	}
 	sum := sha256.Sum256([]byte(initiatorIQN))
 	name := "velocor-" + hex.EncodeToString(sum[:4])
+	iscsiIfaceMu.Lock()
+	defer iscsiIfaceMu.Unlock()
 	// Create it only if it's missing: for an existing iface, `-o new` fails with exit 15 and
 	// "Could not create new interface" (iscsi-initiator-utils 6.2.1.11, RHCOS 9.8), which made
 	// every attach after the node's first fail.
-	if iscsiadm(ctx, "-m", "iface", "-I", name).Run() != nil {
+	if out, err := iscsiadm(ctx, "-m", "iface", "-I", name).Output(); err != nil {
 		if out, err := iscsiadm(ctx, "-m", "iface", "-I", name, "-o", "new").CombinedOutput(); err != nil &&
 			!strings.Contains(strings.ToLower(string(out)), "exists") {
 			return "", fmt.Errorf("iscsiadm iface new %s: %w (%s)", name, err, strings.TrimSpace(string(out)))
 		}
+	} else if ifaceInitiatorName(string(out)) == initiatorIQN {
+		return name, nil // already set up: rewrite nothing that logins elsewhere may be reading
 	}
 	if out, err := iscsiadm(ctx, "-m", "iface", "-I", name, "-o", "update",
 		"-n", "iface.initiatorname", "-v", initiatorIQN).CombinedOutput(); err != nil {
 		return "", fmt.Errorf("iscsiadm iface update %s: %w (%s)", name, err, strings.TrimSpace(string(out)))
 	}
 	return name, nil
+}
+
+// ifaceInitiatorName returns iface.initiatorname from `iscsiadm -m iface -I <name>` output
+// (lines "iface.initiatorname = <value>"; "<empty>" when unset).
+func ifaceInitiatorName(out string) string {
+	for line := range strings.Lines(out) {
+		if k, v, ok := strings.Cut(line, "="); ok && strings.TrimSpace(k) == "iface.initiatorname" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
 }
 
 // targetAddr is one portal address a volume can be reached at.
@@ -247,7 +282,23 @@ func (m *LinuxMounter) ConnectTarget(ctx context.Context, publishCtx map[string]
 
 // iscsiLogin discovers iqn at portal and logs in through iface.
 func iscsiLogin(ctx context.Context, portal, iqn, iface string) error {
-	if out, err := iscsiadm(ctx, "-m", "discovery", "-t", "sendtargets", "-p", portal, "-I", iface).CombinedOutput(); err != nil {
+	if err := iscsiDiscover(ctx, portal, iqn, iface); err != nil {
+		return err
+	}
+	// Ignore error if already logged in (exit code 15).
+	out, err := iscsiadm(ctx, "-m", "node", "-T", iqn, "-p", portal, "-I", iface, "--login").CombinedOutput()
+	if err != nil && !strings.Contains(string(out), "already present") {
+		return fmt.Errorf("iscsiadm login %s at %s: %w (%s)", iqn, portal, err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// iscsiDiscover discovers the portal's targets and makes sure iqn's record there won't log in
+// at boot, under the portal's lock. -o new only adds records: the default also rewrites the
+// existing ones (other volumes' records, which their logins read, and their node.startup).
+func iscsiDiscover(ctx context.Context, portal, iqn, iface string) error {
+	defer lockISCSIPortal(portal)()
+	if out, err := iscsiadm(ctx, "-m", "discovery", "-t", "sendtargets", "-p", portal, "-I", iface, "-o", "new").CombinedOutput(); err != nil {
 		return fmt.Errorf("iscsiadm discovery %s: %w (%s)", portal, err, strings.TrimSpace(string(out)))
 	}
 	// Kubernetes decides when this node uses the volume: iscsid must never log in on its own
@@ -255,11 +306,6 @@ func iscsiLogin(ctx context.Context, portal, iqn, iface string) error {
 	if out, err := iscsiadm(ctx, "-m", "node", "-T", iqn, "-p", portal, "-I", iface, "-o", "update",
 		"-n", "node.startup", "-v", "manual").CombinedOutput(); err != nil {
 		return fmt.Errorf("iscsiadm set node.startup for %s at %s: %w (%s)", iqn, portal, err, strings.TrimSpace(string(out)))
-	}
-	// Ignore error if already logged in (exit code 15).
-	out, err := iscsiadm(ctx, "-m", "node", "-T", iqn, "-p", portal, "-I", iface, "--login").CombinedOutput()
-	if err != nil && !strings.Contains(string(out), "already present") {
-		return fmt.Errorf("iscsiadm login %s at %s: %w (%s)", iqn, portal, err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }
