@@ -383,6 +383,7 @@ const action = (allowed, attrs, text) => (allowed ? el("button", attrs, text) : 
 
 function diskState(d, poolsById) {
   if (d.is_boot_device) return pill("Protected", "quiet");
+  if (d.unsupported && !d.claimed) return [pill("Unsupported", "warn"), el("span", { class: "sub" }, d.unsupported)];
   if (d.pool_id) return [pill("In pool", "ok"), el("span", { class: "sub" }, link((poolsById[d.pool_id] || {}).name || d.pool_id, "pool", d.pool_id))];
   if (d.claimed) return pill("Claimed", "ok");
   return pill("Available", "quiet");
@@ -476,13 +477,13 @@ async function disks() {
       { title: "Model", cell: (d) => [d.model || "-", el("span", { class: "sub mono" }, d.serial_number)] },
       { title: "Size", num: true, cell: (d) => humanSize(d.size_bytes) },
       { title: "Where", cell: (d) => mono(d.pci_address || d.device_path || "-"), text: (d) => `${d.pci_address || ""} ${d.device_path || ""}` },
-      { title: "State", cell: (d) => diskState(d, poolsById), text: (d) => (d.is_boot_device ? "protected" : d.claimed ? "claimed" : "available") },
+      { title: "State", cell: (d) => diskState(d, poolsById), text: (d) => (d.is_boot_device ? "protected" : d.claimed ? "claimed" : d.unsupported ? "unsupported" : "available") },
       { title: "Health", cell: (d) => (d.claimed ? health(d) : "-") },
       { title: "SMART", cell: smartCell },
       { title: "Durability", cell: (d) => (d.is_boot_device ? "-" : durabilityCell(d)), text: (d) => d.durability || "" },
       { title: "", cell: (d) => el("div", { class: "row-actions" },
         can.admin && !d.is_boot_device && el("button", { onclick: () => writeCacheDialog(d) }, "Write cache"),
-        can.admin && !d.claimed && !d.is_boot_device && el("button", { onclick: () => claimDialog(d) }, "Claim"),
+        can.admin && !d.claimed && !d.is_boot_device && !d.unsupported && el("button", { onclick: () => claimDialog(d) }, "Claim"),
         can.admin && d.claimed && !d.pool_id && el("button", { class: "danger-quiet", onclick: () => releaseDialog(d) }, "Release")) },
     ], items, { empty: "No disks found. Scan for disks.", state: stateOf("disks") }),
   ];
@@ -633,7 +634,7 @@ function memberState(m) {
 
 async function replaceDiskDialog(p, m) {
   const working = m.state === "ACTIVE" || m.state === "REBUILDING";
-  const candidates = (await list("/disks", "disks")).filter((d) => !d.pool_id && !d.is_boot_device);
+  const candidates = (await list("/disks", "disks")).filter((d) => !d.pool_id && !d.is_boot_device && (d.claimed || !d.unsupported));
   if (!candidates.length) {
     notify("No free disks: add a disk, or release one, first.");
     return;

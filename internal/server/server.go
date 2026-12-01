@@ -595,7 +595,7 @@ func (s *Server) handleListDisks(w http.ResponseWriter, r *http.Request) {
 		if typeFilter != "" && typeFilter != "UNSPECIFIED" && string(d.Type) != typeFilter {
 			continue
 		}
-		if unclaimedOnly && (d.Claimed || d.IsBootDevice) {
+		if unclaimedOnly && (d.Claimed || d.IsBootDevice || d.Unsupported != "") {
 			continue
 		}
 		filtered = append(filtered, d)

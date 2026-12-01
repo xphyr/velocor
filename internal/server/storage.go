@@ -133,6 +133,9 @@ func (s *Server) claimDisk(w http.ResponseWriter, r *http.Request, id string) {
 // disk is returned to the kernel. force skips the existing-data check (never the in-use or
 // boot-disk checks).
 func (s *Server) attachAndClaim(ctx context.Context, d *store.Disk, force bool) (*store.Disk, error) {
+	if d.Unsupported != "" {
+		return nil, fmt.Errorf("%w: disk %s can't be used: %s", store.ErrInvalidArgument, d.ID, d.Unsupported)
+	}
 	if s.hw != nil {
 		if err := s.hw.CheckClaimable(d, force); err != nil {
 			return nil, err

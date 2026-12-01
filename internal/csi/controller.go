@@ -35,7 +35,8 @@ type ControllerServer struct {
 	// defaultPortals is used for volumes whose StorageClass sets no "portals" parameter
 	// (--default-portals; names or IDs, either protocol).
 	defaultPortals string
-	mu             sync.Mutex
+	mu             sync.Mutex // guards defaultPortals
+	locks          keyLocks   // serializes calls per volume, name and node (locks.go)
 }
 
 // NewControllerServer creates a CSI ControllerServer.
@@ -94,8 +95,15 @@ func (s *ControllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 		reqBytes = defaultVolumeSizeBytes
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	keys := []string{"name:" + req.GetName()}
+	if src := req.GetVolumeContentSource().GetVolume().GetVolumeId(); src != "" {
+		keys = append(keys, "vol:"+src) // not deleted while it is cloned
+	}
+	unlock, err := s.locks.lockAll(ctx, keys...)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 
 	// Check the portals now, so a class that can't be published fails at provisioning with a
 	// message, not later on every node that tries to use the volume.
@@ -228,8 +236,11 @@ func (s *ControllerServer) DeleteVolume(ctx context.Context, req *csi.DeleteVolu
 		return nil, status.Error(codes.InvalidArgument, "volume_id is required")
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	unlock, err := s.locks.lock(ctx, "vol:"+req.GetVolumeId())
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 
 	exports, err := s.client.ListVolumeExports(ctx, req.GetVolumeId())
 	if err == nil {
@@ -288,8 +299,11 @@ func (s *ControllerServer) ControllerPublishVolume(ctx context.Context, req *csi
 		return nil, status.Errorf(codes.NotFound, "node %q not found", req.GetNodeId())
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	unlock, err := s.locks.lock(ctx, "vol:"+req.GetVolumeId())
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 
 	vol, err := s.client.GetVolume(ctx, req.GetVolumeId())
 	if err != nil {
@@ -414,8 +428,11 @@ func (s *ControllerServer) ControllerUnpublishVolume(ctx context.Context, req *c
 		return nil, status.Error(codes.InvalidArgument, "volume_id is required")
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	unlock, err := s.locks.lock(ctx, "vol:"+req.GetVolumeId())
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 
 	exports, err := s.client.ListVolumeExports(ctx, req.GetVolumeId())
 	if err != nil {
@@ -528,8 +545,11 @@ func (s *ControllerServer) CreateSnapshot(ctx context.Context, req *csi.CreateSn
 		return nil, status.Error(codes.InvalidArgument, "source_volume_id is required")
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	unlock, err := s.locks.lock(ctx, "snap:"+req.GetName())
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 
 	snaps, err := s.client.ListSnapshots(ctx)
 	if err != nil {
@@ -733,6 +753,11 @@ func (s *ControllerServer) selectPool(ctx context.Context, poolParam string, req
 
 func (s *ControllerServer) ensureNodeInitiatorGroup(ctx context.Context, nodeID string) (string, error) {
 	groupName := "csi-node-" + sanitizeName(nodeID)
+	unlock, err := s.locks.lock(ctx, "node:"+nodeID)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
 	igs, err := s.client.ListInitiatorGroups(ctx)
 	if err != nil {
 		return "", err

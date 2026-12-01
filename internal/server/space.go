@@ -21,9 +21,17 @@ type reservation struct {
 	recorded func(volumes []*store.Volume, snapshots []*store.Snapshot) bool
 }
 
+// One pool's admission is serialized by its own lock (a slow pool, say one whose data-plane
+// query hangs, doesn't hold up creates in the others); mu guards only the map.
 type spaceReservations struct {
+	pools   sync.Map // pool ID -> *sync.Mutex
 	mu      sync.Mutex
 	pending map[*reservation]struct{}
+}
+
+func (sr *spaceReservations) poolLock(poolID string) *sync.Mutex {
+	m, _ := sr.pools.LoadOrStore(poolID, new(sync.Mutex))
+	return m.(*sync.Mutex)
 }
 
 // volumeRecorded: the volume with this ID is in the store with at least this size.
@@ -54,8 +62,9 @@ func snapshotRecorded(id string) func([]*store.Volume, []*store.Snapshot) bool {
 // for, or returns ErrInsufficientCapacity. Call release when the request is done.
 func (s *Server) reserveSpace(ctx context.Context, poolID string, delta uint64,
 	recorded func([]*store.Volume, []*store.Snapshot) bool) (release func(), err error) {
-	s.space.mu.Lock()
-	defer s.space.mu.Unlock()
+	pl := s.space.poolLock(poolID)
+	pl.Lock()
+	defer pl.Unlock()
 	pool, err := s.store.GetPool(poolID)
 	if err != nil {
 		return nil, err
@@ -70,23 +79,31 @@ func (s *Server) reserveSpace(ctx context.Context, poolID string, delta uint64,
 		return nil, err
 	}
 	committed := store.CommittedBytes(volumes, snapshots)
+	s.space.mu.Lock()
 	for r := range s.space.pending {
 		if r.pool == poolID && !r.recorded(volumes, snapshots) {
 			committed += r.delta
 		}
 	}
+	s.space.mu.Unlock()
 	if err := store.CheckGrowth(pool, committed, delta); err != nil {
 		return nil, withDeletedVolumes(err, volumes)
 	}
+	res := &reservation{pool: poolID, delta: delta, recorded: recorded}
+	s.space.mu.Lock()
 	if s.space.pending == nil {
 		s.space.pending = map[*reservation]struct{}{}
 	}
-	res := &reservation{pool: poolID, delta: delta, recorded: recorded}
 	s.space.pending[res] = struct{}{}
+	s.space.mu.Unlock()
 	return func() {
+		// Under the pool's lock too: a release between another reservation's listing of the store
+		// and its look at the pending ones would let that object count in neither.
+		pl.Lock()
 		s.space.mu.Lock()
 		delete(s.space.pending, res)
 		s.space.mu.Unlock()
+		pl.Unlock()
 		s.updatePoolSpace(poolID)
 	}, nil
 }

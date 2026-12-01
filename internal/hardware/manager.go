@@ -158,7 +158,7 @@ func (m *Manager) DiscoverDisks() ([]*store.Disk, error) {
 			}
 
 			// Check if kernel nvme block device exists under this PCI device.
-			blockName, model, serial, fwRev, sizeBytes, blockSize := m.inspectNVMeSysfs(devDir)
+			blockName, model, serial, fwRev, sizeBytes, blockSize, namespaces := m.inspectNVMeSysfs(devDir)
 			if blockName != "" {
 				seenBlockDevs[blockName] = true
 			}
@@ -174,6 +174,13 @@ func (m *Manager) DiscoverDisks() ([]*store.Disk, error) {
 			id := "nvme-" + strings.ReplaceAll(strings.ReplaceAll(bdf, ":", "-"), ".", "-")
 
 			isBoot := m.IsBootDevice(bdf, devPath)
+			// A drive is one disk here: its claim, the handle the data plane opens and unbinding
+			// it from the kernel all go by the controller, so a second namespace would be used
+			// as (or taken away with) the first. Such drives are listed and refused.
+			var unsupported string
+			if namespaces > 1 {
+				unsupported = fmt.Sprintf("the drive has %d namespaces; Velocor supports NVMe drives with one namespace", namespaces)
+			}
 
 			disks = append(disks, &store.Disk{
 				ID:               id,
@@ -189,6 +196,7 @@ func (m *Manager) DiscoverDisks() ([]*store.Disk, error) {
 				BlockSize:        blockSize,
 				DriverState:      driverState,
 				IsBootDevice:     isBoot,
+				Unsupported:      unsupported,
 				HealthStatus:     store.HealthStatusOnline,
 				WriteCache:       m.writeCacheState(blockName),
 				UpdatedAt:        time.Now().UTC(),
@@ -335,12 +343,14 @@ func (m *Manager) resolveBlockDevicePCIAddress(baseDev string) string {
 	return ""
 }
 
-func (m *Manager) inspectNVMeSysfs(pciDevDir string) (blockName, model, serial, fwRev string, sizeBytes uint64, blockSize uint32) {
+// inspectNVMeSysfs reads an NVMe controller's identity and its first namespace's block device,
+// and counts its namespaces.
+func (m *Manager) inspectNVMeSysfs(pciDevDir string) (blockName, model, serial, fwRev string, sizeBytes uint64, blockSize uint32, namespaces int) {
 	blockSize = 512
 	nvmeDir := filepath.Join(pciDevDir, "nvme")
 	ctrlEntries, err := os.ReadDir(nvmeDir)
 	if err != nil || len(ctrlEntries) == 0 {
-		return "", "", "", "", 0, blockSize
+		return "", "", "", "", 0, blockSize, 0
 	}
 	ctrlDir := filepath.Join(nvmeDir, ctrlEntries[0].Name())
 	model = readSysfsString(filepath.Join(ctrlDir, "model"))
@@ -349,6 +359,7 @@ func (m *Manager) inspectNVMeSysfs(pciDevDir string) (blockName, model, serial, 
 
 	nsEntries, err := os.ReadDir(ctrlDir)
 	if err == nil {
+		namespaces = countNVMeNamespaces(ctrlEntries[0].Name(), nsEntries)
 		for _, entry := range nsEntries {
 			name := entry.Name()
 			nsDir := filepath.Join(ctrlDir, name)
@@ -371,7 +382,23 @@ func (m *Manager) inspectNVMeSysfs(pciDevDir string) (blockName, model, serial, 
 			}
 		}
 	}
-	return blockName, model, serial, fwRev, sizeBytes, blockSize
+	return blockName, model, serial, fwRev, sizeBytes, blockSize, namespaces
+}
+
+// countNVMeNamespaces counts the namespaces under an NVMe controller's sysfs directory: block
+// devices nvme<ctrl>n<ns>, or with native multipath the path devices nvme<x>c<y>n<ns>.
+func countNVMeNamespaces(ctrl string, entries []os.DirEntry) int {
+	ids := map[string]bool{}
+	for _, e := range entries {
+		name := e.Name()
+		switch {
+		case nvmeHeadRegex.MatchString(name) && strings.HasPrefix(name, ctrl+"n"):
+			ids[name[len(ctrl)+1:]] = true
+		case nvmePathRegex.MatchString(name):
+			ids[name[strings.LastIndexByte(name, 'n')+1:]] = true
+		}
+	}
+	return len(ids)
 }
 
 // multipathHead returns the NVMe multipath head device (nvmeXnY) that owns pathDev (nvmeXcYnZ).

@@ -426,7 +426,10 @@ func (s *BoltStore) upsertDisk(disk *Disk, syncBoot bool) error {
 				cp.PoolID = existing.PoolID
 			}
 			// Preserve hardware identity and capacity while an NVMe drive is on a userspace driver,
-			// so without its kernel device.
+			// so without its kernel device (its namespaces can't be seen then either).
+			if cp.Type == DiskTypeNVMe && cp.DevicePath == "" && cp.Unsupported == "" {
+				cp.Unsupported = existing.Unsupported
+			}
 			if cp.SizeBytes == 0 && existing.SizeBytes > 0 {
 				cp.SizeBytes = existing.SizeBytes
 			}

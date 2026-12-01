@@ -222,8 +222,18 @@ SPDK (design note, performance.md).
   configfs directory (2); concurrent exports got each other's nvmet port, so one could listen on
   the wrong address (8: reproduced on a real kernel); the write-cache policy never applied to
   NVMe (11); one RAID0 pool stopped every scheduled scrub (14); a CSI unstage failed for ever once
-  its device was gone (16). Not changed: 24 and the second half of 13 (several namespaces per
-  drive; TODO.md), 28 (userspace drivers are gone).
+  its device was gone (16). Not changed: 28 (userspace drivers are gone).
+- **NVMe drives with several namespaces** (review 24 and the second half of 13): discovery, the
+  data plane's handle and unbinding a drive all go by the controller, so namespace 2 would have
+  been used as namespace 1. Decision: refuse them. The hardware scan counts a controller's
+  namespaces (block devices, or path devices with native multipath) and marks a drive with more
+  than one `unsupported` with the reason; it can't be claimed (so not pooled or used as a
+  replacement), isn't offered as unclaimed, and the UI says why. Disks already in a pool stay.
+- **The CSI controller ran one call at a time** (review performance item; one global lock), and
+  velod admitted space for one pool at a time across all pools. Now calls are serialized per
+  volume, name, snapshot name and node, and admission per pool. Tests for each race the global
+  lock kept away (a single-node volume published to two nodes, a shared export losing a node,
+  duplicate volumes, snapshots, hosts and initiator groups) fail without locking and pass with it.
 - **Reconciler cost** (K-2 lab VM, 20 volumes and exports): a pass took 20 s and an idle minute
   started 943 processes; after 247f5ef 0.03 s (its reports reused) and 57. A group snapshot of 16
   volumes went from 6.4 s to 1.8 s.
