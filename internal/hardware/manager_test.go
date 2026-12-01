@@ -186,3 +186,40 @@ func TestDiscoveryLeavesUserspaceDrives(t *testing.T) {
 		t.Errorf("driver %s, claimed %v", d.DriverState, d.Claimed)
 	}
 }
+
+// An NVMe drive with several namespaces is listed with the reason it can't be used (claims, the
+// data plane's handle and unbinding all go by the controller, so namespace 2 would be used as, or
+// taken away with, namespace 1). Native multipath shows the namespaces as path devices.
+func TestDiscoveryRefusesSeveralNamespaces(t *testing.T) {
+	root := t.TempDir()
+	sysfs := filepath.Join(root, "sys")
+	drive := func(bdf, ctrl string, nsDirs ...string) {
+		dev := filepath.Join(sysfs, "bus", "pci", "devices", bdf)
+		mustWriteFile(t, filepath.Join(dev, "class"), "0x010802\n")
+		mustWriteFile(t, filepath.Join(dev, "nvme", ctrl, "model"), "NVMe\n")
+		for _, ns := range nsDirs {
+			mustWriteFile(t, filepath.Join(dev, "nvme", ctrl, ns, "size"), "2097152\n")
+		}
+	}
+	drive("0000:01:00.0", "nvme0", "nvme0n1")
+	drive("0000:02:00.0", "nvme1", "nvme1n1", "nvme1n2")
+	drive("0000:03:00.0", "nvme2", "nvme2c2n1", "nvme2c2n2", "nvme2c2n3") // multipath: path devices
+	mustWriteFile(t, filepath.Join(sysfs, "class", "block", "nvme2n1", "multipath", "nvme2c2n1", "x"), "")
+	mustWriteFile(t, filepath.Join(sysfs, "class", "block", "nvme2n1", "size"), "2097152\n")
+	mustWriteFile(t, filepath.Join(root, "proc", "self", "mountinfo"), "")
+	m := &Manager{cfg: Config{SysfsRoot: sysfs, ProcRoot: filepath.Join(root, "proc"), DevRoot: filepath.Join(root, "dev")}}
+	disks, err := m.DiscoverDisks()
+	if err != nil || len(disks) != 3 {
+		t.Fatalf("%+v %v", disks, err)
+	}
+	want := map[string]string{
+		"nvme-0000-01-00-0": "",
+		"nvme-0000-02-00-0": "the drive has 2 namespaces; Velocor supports NVMe drives with one namespace",
+		"nvme-0000-03-00-0": "the drive has 3 namespaces; Velocor supports NVMe drives with one namespace",
+	}
+	for _, d := range disks {
+		if d.Unsupported != want[d.ID] {
+			t.Errorf("%s: unsupported %q, want %q", d.ID, d.Unsupported, want[d.ID])
+		}
+	}
+}

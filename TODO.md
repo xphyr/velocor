@@ -40,8 +40,6 @@ K-3 and what each found are in [docs/review-history.md](docs/review-history.md),
 An independent review of main (5897481): 47 findings and 19 performance items. All findings are
 fixed, gone with SPDK, or listed here ([docs/review-history.md](docs/review-history.md)).
 
-- [ ] **Multi-namespace NVMe drives** aren't supported: discovery, claims and the disk's link use
-  one namespace. Decide: support them, or refuse them with a reason.
 - [ ] **Performance, not done:** `Connections` runs `ss` per portal (on request only); by-name
   lookups read whole buckets; the metadata manifest is built every pass.
 

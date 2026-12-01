@@ -378,6 +378,9 @@ type Disk struct {
 	BlockSize        uint32          `json:"block_size"`
 	DriverState      DiskDriverState `json:"driver_state"`
 	IsBootDevice     bool            `json:"is_boot_device"`
+	// Unsupported says why Velocor can't use the disk (set by the hardware scan, e.g. an NVMe
+	// drive with several namespaces); such a disk is listed but can't be claimed.
+	Unsupported string `json:"unsupported,omitempty"`
 	Claimed          bool            `json:"claimed"`
 	PoolID           string          `json:"pool_id,omitempty"`
 	Handle           string          `json:"handle,omitempty"`
