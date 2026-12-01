@@ -43,9 +43,7 @@ fixed, gone with SPDK, or listed here ([docs/review-history.md](docs/review-hist
 - [ ] **Multi-namespace NVMe drives** aren't supported: discovery, claims and the disk's link use
   one namespace. Decide: support them, or refuse them with a reason.
 - [ ] **Performance, not done:** `Connections` runs `ss` per portal (on request only); by-name
-  lookups read whole buckets; the metadata manifest is built every pass; CSI's controller lock
-  is global and `reserveSpace`'s spans pools (both hide races: tests first); Prometheus queries
-  for graphs run one after the other.
+  lookups read whole buckets; the metadata manifest is built every pass.
 
 ## Before the first final release
 

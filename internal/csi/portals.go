@@ -106,10 +106,13 @@ func (s *ControllerServer) resolvePortals(spec string, proto store.ExportProtoco
 
 // defaultFor returns the driver's default portal list if it names a portal of proto.
 func (s *ControllerServer) defaultFor(proto store.ExportProtocol, portals []*store.Portal) string {
-	if s.defaultPortals == "" {
+	s.mu.Lock()
+	spec := s.defaultPortals
+	s.mu.Unlock()
+	if spec == "" {
 		return ""
 	}
-	for _, ref := range strings.Split(s.defaultPortals, ",") {
+	for _, ref := range strings.Split(spec, ",") {
 		if ref = strings.TrimSpace(ref); ref == "" {
 			continue
 		}

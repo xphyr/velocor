@@ -1,11 +1,16 @@
 package server
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/velocor/velocor/internal/dataplane"
+	"github.com/velocor/velocor/internal/dataplane/planetest"
 )
 
 const mib = uint64(1) << 20
@@ -154,4 +159,62 @@ func (h *harness) metrics() string {
 	defer func() { _ = resp.Body.Close() }()
 	b, _ := io.ReadAll(resp.Body)
 	return string(b)
+}
+
+// stallingPlane holds ThinPools for one thin pool until released.
+type stallingPlane struct {
+	*planetest.Fake
+	uuid    string
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (p *stallingPlane) ThinPools(ctx context.Context, name, uuid string) ([]dataplane.ThinPool, error) {
+	if uuid == p.uuid {
+		select {
+		case p.entered <- struct{}{}: // the first call (buffered); later ones (after the release) don't block
+		default:
+		}
+		<-p.release
+	}
+	return p.Fake.ThinPools(ctx, name, uuid)
+}
+
+// Admission is serialized per pool: a create in one pool doesn't wait for another pool's
+// admission (here stuck on its data-plane query).
+func TestSpaceAdmissionPerPool(t *testing.T) {
+	h := newHarness(t)
+	h.addDisk("d1", "0000:01:00.0")
+	h.addDisk("d2", "0000:02:00.0")
+	stuck, free := h.pool("p1", "RAID0", "d1"), h.pool("p2", "RAID0", "d2")
+	p1, err := h.st.GetPool(stuck)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plane := &stallingPlane{Fake: h.fake, uuid: p1.ThinPoolUUID, entered: make(chan struct{}, 1), release: make(chan struct{})}
+	h.srv.dp = plane
+	done := make(chan int)
+	go func() {
+		code, _ := h.do("POST", "/api/v1/volumes", h.admin, map[string]any{"name": "v-stuck", "pool_id": stuck, "size_bytes": 100 * mib})
+		done <- code
+	}()
+	<-plane.entered // p1's admission is under way and stuck
+	created := make(chan int)
+	go func() {
+		code, _ := h.do("POST", "/api/v1/volumes", h.admin, map[string]any{"name": "v-free", "pool_id": free, "size_bytes": 100 * mib})
+		created <- code
+	}()
+	select {
+	case code := <-created:
+		if code != http.StatusCreated {
+			t.Fatalf("create in the other pool: HTTP %d", code)
+		}
+	case <-time.After(5 * time.Second):
+		close(plane.release)
+		t.Fatal("a create in another pool waited for the stuck pool's admission")
+	}
+	close(plane.release)
+	if code := <-done; code != http.StatusCreated {
+		t.Fatalf("stuck pool's create after release: HTTP %d", code)
+	}
 }
