@@ -90,6 +90,31 @@ func putChanged(b *bolt.Bucket, key []byte, v any) error {
 	return b.Put(key, raw)
 }
 
+// findByName returns the first record of b that match accepts, or nil. Records are stored with
+// json.Marshal, so one can only have this name if its bytes hold the name's JSON encoding: the
+// others are skipped without decoding them. Names are unique within their scope (pool, volume or
+// the whole bucket), so the scan stops at the first match.
+func findByName[T any](b *bolt.Bucket, name string, match func(*T) bool) (*T, error) {
+	enc, err := json.Marshal(name)
+	if err != nil {
+		return nil, err
+	}
+	c := b.Cursor()
+	for k, v := c.First(); k != nil; k, v = c.Next() {
+		if !bytes.Contains(v, enc) {
+			continue
+		}
+		var x T
+		if err := json.Unmarshal(v, &x); err != nil {
+			return nil, err
+		}
+		if match(&x) {
+			return &x, nil
+		}
+	}
+	return nil, nil
+}
+
 // mutateRecord atomically loads the JSON record id from bucket, applies fn and stores
 // the result, all inside a single bbolt write transaction. fn may return ErrSkipWrite
 // to leave the record untouched. The record's identity is preserved via keepID.
@@ -189,6 +214,17 @@ func (s *BoltStore) MutateExport(id string, fn func(*Export) error) (*Export, er
 }
 
 // Close closes the underlying bbolt database.
+// Revision is the ID of the last committed write transaction (bbolt gives each one the next ID;
+// a write that changes nothing, such as ErrSkipWrite, is rolled back and keeps it).
+func (s *BoltStore) Revision() (uint64, error) {
+	var rev uint64
+	err := s.db.View(func(tx *bolt.Tx) error {
+		rev = uint64(tx.ID())
+		return nil
+	})
+	return rev, err
+}
+
 func (s *BoltStore) Close() error {
 	return s.db.Close()
 }
@@ -681,17 +717,11 @@ func (s *BoltStore) GetPool(id string) (*Pool, error) {
 func (s *BoltStore) GetPoolByName(name string) (*Pool, error) {
 	var found *Pool
 	err := s.db.View(func(tx *bolt.Tx) error {
-		b := tx.Bucket(bucketPools)
-		return b.ForEach(func(_, v []byte) error {
-			var p Pool
-			if err := json.Unmarshal(v, &p); err != nil {
-				return err
-			}
-			if p.Name == name {
-				found = &p
-			}
-			return nil
+		var err error
+		found, err = findByName(tx.Bucket(bucketPools), name, func(x *Pool) bool {
+			return x.Name == name
 		})
+		return err
 	})
 	if err != nil {
 		return nil, err
@@ -901,17 +931,11 @@ func (s *BoltStore) GetVolume(id string) (*Volume, error) {
 func (s *BoltStore) GetVolumeByName(poolID, name string) (*Volume, error) {
 	var found *Volume
 	err := s.db.View(func(tx *bolt.Tx) error {
-		b := tx.Bucket(bucketVolumes)
-		return b.ForEach(func(_, v []byte) error {
-			var vol Volume
-			if err := json.Unmarshal(v, &vol); err != nil {
-				return err
-			}
-			if vol.Name == name && !vol.Deleted() && (poolID == "" || vol.PoolID == poolID) {
-				found = &vol
-			}
-			return nil
+		var err error
+		found, err = findByName(tx.Bucket(bucketVolumes), name, func(x *Volume) bool {
+			return x.Name == name && !x.Deleted() && (poolID == "" || x.PoolID == poolID)
 		})
+		return err
 	})
 	if err != nil {
 		return nil, err
@@ -1114,17 +1138,11 @@ func (s *BoltStore) GetSnapshot(id string) (*Snapshot, error) {
 func (s *BoltStore) GetSnapshotByName(volumeID, name string) (*Snapshot, error) {
 	var found *Snapshot
 	err := s.db.View(func(tx *bolt.Tx) error {
-		b := tx.Bucket(bucketSnapshots)
-		return b.ForEach(func(_, v []byte) error {
-			var snap Snapshot
-			if err := json.Unmarshal(v, &snap); err != nil {
-				return err
-			}
-			if snap.Name == name && !snap.Deleted() && (volumeID == "" || snap.VolumeID == volumeID) {
-				found = &snap
-			}
-			return nil
+		var err error
+		found, err = findByName(tx.Bucket(bucketSnapshots), name, func(x *Snapshot) bool {
+			return x.Name == name && !x.Deleted() && (volumeID == "" || x.VolumeID == volumeID)
 		})
+		return err
 	})
 	if err != nil {
 		return nil, err
@@ -1289,18 +1307,11 @@ func (s *BoltStore) GetVolumeGroupSnapshot(id string) (*VolumeGroupSnapshot, err
 func (s *BoltStore) GetVolumeGroupSnapshotByName(name string) (*VolumeGroupSnapshot, error) {
 	var found *VolumeGroupSnapshot
 	err := s.db.View(func(tx *bolt.Tx) error {
-		return tx.Bucket(bucketVolumeGroupSnapshots).ForEach(func(_, v []byte) error {
-			var vgs VolumeGroupSnapshot
-			if err := json.Unmarshal(v, &vgs); err != nil {
-				return err
-			}
-			if vgs.Name == name {
-				cp := vgs
-				found = &cp
-				return nil
-			}
-			return nil
+		var err error
+		found, err = findByName(tx.Bucket(bucketVolumeGroupSnapshots), name, func(x *VolumeGroupSnapshot) bool {
+			return x.Name == name
 		})
+		return err
 	})
 	if err != nil {
 		return nil, err
@@ -1402,17 +1413,11 @@ func (s *BoltStore) GetPortal(id string) (*Portal, error) {
 func (s *BoltStore) GetPortalByName(name string) (*Portal, error) {
 	var found *Portal
 	err := s.db.View(func(tx *bolt.Tx) error {
-		b := tx.Bucket(bucketPortals)
-		return b.ForEach(func(_, v []byte) error {
-			var p Portal
-			if err := json.Unmarshal(v, &p); err != nil {
-				return err
-			}
-			if p.Name == name {
-				found = &p
-			}
-			return nil
+		var err error
+		found, err = findByName(tx.Bucket(bucketPortals), name, func(x *Portal) bool {
+			return x.Name == name
 		})
+		return err
 	})
 	if err != nil {
 		return nil, err
@@ -1526,17 +1531,11 @@ func (s *BoltStore) GetHost(id string) (*Host, error) {
 func (s *BoltStore) GetHostByName(name string) (*Host, error) {
 	var found *Host
 	err := s.db.View(func(tx *bolt.Tx) error {
-		b := tx.Bucket(bucketHosts)
-		return b.ForEach(func(_, v []byte) error {
-			var h Host
-			if err := json.Unmarshal(v, &h); err != nil {
-				return err
-			}
-			if h.Name == name {
-				found = &h
-			}
-			return nil
+		var err error
+		found, err = findByName(tx.Bucket(bucketHosts), name, func(x *Host) bool {
+			return x.Name == name
 		})
+		return err
 	})
 	if err != nil {
 		return nil, err
@@ -1654,17 +1653,11 @@ func (s *BoltStore) GetInitiatorGroup(id string) (*InitiatorGroup, error) {
 func (s *BoltStore) GetInitiatorGroupByName(name string) (*InitiatorGroup, error) {
 	var found *InitiatorGroup
 	err := s.db.View(func(tx *bolt.Tx) error {
-		b := tx.Bucket(bucketInitiatorGroups)
-		return b.ForEach(func(_, v []byte) error {
-			var g InitiatorGroup
-			if err := json.Unmarshal(v, &g); err != nil {
-				return err
-			}
-			if g.Name == name {
-				found = &g
-			}
-			return nil
+		var err error
+		found, err = findByName(tx.Bucket(bucketInitiatorGroups), name, func(x *InitiatorGroup) bool {
+			return x.Name == name
 		})
+		return err
 	})
 	if err != nil {
 		return nil, err
@@ -1824,17 +1817,11 @@ func (s *BoltStore) GetExport(id string) (*Export, error) {
 func (s *BoltStore) GetExportByName(name string) (*Export, error) {
 	var found *Export
 	err := s.db.View(func(tx *bolt.Tx) error {
-		b := tx.Bucket(bucketExports)
-		return b.ForEach(func(_, v []byte) error {
-			var exp Export
-			if err := json.Unmarshal(v, &exp); err != nil {
-				return err
-			}
-			if exp.Name == name {
-				found = &exp
-			}
-			return nil
+		var err error
+		found, err = findByName(tx.Bucket(bucketExports), name, func(x *Export) bool {
+			return x.Name == name
 		})
+		return err
 	})
 	if err != nil {
 		return nil, err
@@ -1885,20 +1872,23 @@ func (s *BoltStore) DeleteExport(id string) error {
 			return err
 		}
 
-		// Check whether any other exports still reference exp.VolumeID.
+		// Check whether any other export still references exp.VolumeID (the first one settles it;
+		// records without the volume's ID in their bytes can't, so they aren't decoded).
 		stillExported := false
-		err := expsB.ForEach(func(_, v []byte) error {
+		volID, err := json.Marshal(exp.VolumeID)
+		if err != nil {
+			return err
+		}
+		c := expsB.Cursor()
+		for k, v := c.First(); k != nil && !stillExported; k, v = c.Next() {
+			if !bytes.Contains(v, volID) {
+				continue
+			}
 			var other Export
 			if err := json.Unmarshal(v, &other); err != nil {
 				return err
 			}
-			if other.VolumeID == exp.VolumeID {
-				stillExported = true
-			}
-			return nil
-		})
-		if err != nil {
-			return err
+			stillExported = other.VolumeID == exp.VolumeID
 		}
 
 		if !stillExported {

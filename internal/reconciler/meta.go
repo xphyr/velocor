@@ -18,6 +18,11 @@ type metaSync struct {
 	// synced records pools whose on-pool generation was read since velod started, so a
 	// database restored from an older backup never writes a generation below one on the pool.
 	synced map[string]bool
+	// built records the store revision each pool's copy was last found current at: while the
+	// store is unchanged, the manifest can't have changed, so it isn't rebuilt.
+	built map[string]uint64
+	// builds counts manifests built (tests).
+	builds int
 }
 
 // SetMetaDevice enables the on-pool metadata copy. Without it (tests) the
@@ -25,7 +30,7 @@ type metaSync struct {
 func (r *Reconciler) SetMetaDevice(dev meta.Device, nodeID, version string) {
 	r.passMu.Lock()
 	defer r.passMu.Unlock()
-	r.meta = &metaSync{dev: dev, nodeID: nodeID, version: version, synced: map[string]bool{}}
+	r.meta = &metaSync{dev: dev, nodeID: nodeID, version: version, synced: map[string]bool{}, built: map[string]uint64{}}
 }
 
 // reconcileMeta creates each online pool's velocor-meta volume if needed and writes a new
@@ -79,13 +84,26 @@ func (r *Reconciler) syncPoolMeta(ctx context.Context, pool *store.Pool, dpVols 
 		r.logger.Info("created the metadata volume", "pool", pool.ID, "volume", uuid)
 	}
 
+	// The revision is read before the manifest, so a write in between makes the next pass build again.
+	rev, err := r.store.Revision()
+	if err != nil {
+		return fmt.Errorf("read the store revision: %w", err)
+	}
+	current := uuid == pool.MetaVolumeUUID && pool.MetaError == "" && r.meta.synced[pool.ID]
+	if last, ok := r.meta.built[pool.ID]; ok && last == rev && current {
+		return nil
+	}
+	delete(r.meta.built, pool.ID)
+
+	r.meta.builds++
 	m, err := meta.Build(r.store, pool.ID, r.meta.nodeID, r.meta.version)
 	if err != nil {
 		return fmt.Errorf("build the manifest: %w", err)
 	}
 	m.Pool.MetaVolumeUUID = uuid
 	digest := m.Digest()
-	if digest == pool.MetaHash && uuid == pool.MetaVolumeUUID && pool.MetaError == "" && r.meta.synced[pool.ID] {
+	if digest == pool.MetaHash && current {
+		r.meta.built[pool.ID] = rev
 		return nil
 	}
 

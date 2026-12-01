@@ -35,14 +35,6 @@ K-3 and what each found are in [docs/review-history.md](docs/review-history.md),
   - the gain of `init_on_alloc=0` isn't measured yet.
   - Lab: a multiqueue virtio-net for velocor-1's SAN NIC would make it behave like a real NIC.
 
-## Review of 2026-11-24
-
-An independent review of main (5897481): 47 findings and 19 performance items. All findings are
-fixed, gone with SPDK, or listed here ([docs/review-history.md](docs/review-history.md)).
-
-- [ ] **Performance, not done:** `Connections` runs `ss` per portal (on request only); by-name
-  lookups read whole buckets; the metadata manifest is built every pass.
-
 ## Before the first final release
 
 The first final release waits for these. Hardware validation (below) is part of the gate but

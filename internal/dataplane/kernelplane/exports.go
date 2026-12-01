@@ -142,12 +142,16 @@ func (p *Plane) Connections(ctx context.Context, exp *store.Export) ([]dataplane
 		// its I/O queues (all but the admin queue).
 		count := map[string]int{}
 		var order []string
-		for _, pt := range p.k.NVMeSubsystemPorts(exp.SubsystemNQN) {
-			peers, err := p.tcpPeers(ctx, pt.Address, pt.Port)
-			if err != nil {
-				return nil, err
-			}
-			for _, a := range peers {
+		ports := p.k.NVMeSubsystemPorts(exp.SubsystemNQN)
+		if len(ports) == 0 {
+			return out, nil
+		}
+		established, err := p.establishedTCP(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, pt := range ports {
+			for _, a := range parseSSPeers(established, pt.Address, pt.Port) {
 				if count[a] == 0 {
 					order = append(order, a)
 				}
@@ -243,13 +247,14 @@ func kernelISCSIExport(exp *store.Export, vol *store.Volume, device string, acl 
 		Portals: portals, Initiators: acl.IQNs, AnyInitiator: exp.AllowAnyHost}
 }
 
-// tcpPeers lists the peer addresses of established TCP connections to addr:port (ss).
-func (p *Plane) tcpPeers(ctx context.Context, addr string, port int) ([]string, error) {
-	out, err := p.k.Run.Run(ctx, "ss", "-Htn", "state", "established", "( sport = :"+strconv.Itoa(port)+" )")
+// establishedTCP lists the host's established TCP connections (ss), once for all of an export's
+// listeners: parseSSPeers picks each listener's.
+func (p *Plane) establishedTCP(ctx context.Context) (string, error) {
+	out, err := p.k.Run.Run(ctx, "ss", "-Htn", "state", "established")
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	return parseSSPeers(string(out), addr, port), nil
+	return string(out), nil
 }
 
 // parseSSPeers reads "ss -Htn state established" lines (Recv-Q Send-Q Local:Port Peer:Port),
