@@ -104,3 +104,50 @@ func TestMetaGenerationNeverGoesBackwards(t *testing.T) {
 		t.Fatalf("generation %d, want 8 (above the pool's 7)", p.MetaGeneration)
 	}
 }
+
+// An idle appliance doesn't rebuild the manifest every pass: passes that change nothing leave the
+// store's revision alone, and an unchanged revision skips the build. Any write builds again.
+func TestMetaManifestBuiltOnlyAfterWrites(t *testing.T) {
+	e := newEnv(t)
+	dev := &meta.MemDevice{}
+	e.rec.SetMetaDevice(dev, "node-1", "test")
+	_, vol := e.provision(store.RaidLevel1, "0000:01:00.0", "0000:02:00.0")
+
+	// The first passes write the copy and record it; then the state settles.
+	for range 3 {
+		e.reconcile()
+	}
+	rev, err := e.st.Revision()
+	if err != nil {
+		t.Fatal(err)
+	}
+	builds, writes := e.rec.meta.builds, dev.Writes
+	for range 3 {
+		e.reconcile()
+	}
+	if now, _ := e.st.Revision(); now != rev {
+		t.Fatalf("idle passes wrote to the store: revision %d -> %d", rev, now)
+	}
+	if e.rec.meta.builds != builds || dev.Writes != writes {
+		t.Fatalf("idle passes: %d builds, %d writes", e.rec.meta.builds-builds, dev.Writes-writes)
+	}
+
+	// A write that doesn't change the manifest builds it once, but writes no new copy.
+	if err := e.st.CreateApiToken(&store.ApiToken{ID: "tok", Name: "t", TokenHash: "h"}); err != nil {
+		t.Fatal(err)
+	}
+	e.reconcile()
+	e.reconcile()
+	if e.rec.meta.builds != builds+1 || dev.Writes != writes {
+		t.Fatalf("after an unrelated write: %d builds, %d writes", e.rec.meta.builds-builds, dev.Writes-writes)
+	}
+
+	// A configuration change is written.
+	if _, err := e.st.MutateVolume(vol.ID, func(v *store.Volume) error { v.Name = "renamed"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	e.reconcile()
+	if dev.Writes != writes+1 {
+		t.Fatalf("rename not written: %d writes", dev.Writes-writes)
+	}
+}

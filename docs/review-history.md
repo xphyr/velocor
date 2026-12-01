@@ -234,6 +234,12 @@ SPDK (design note, performance.md).
   volume, name, snapshot name and node, and admission per pool. Tests for each race the global
   lock kept away (a single-node volume published to two nodes, a shared export losing a node,
   duplicate volumes, snapshots, hosts and initiator groups) fail without locking and pass with it.
+- **The last performance items:** lookups by name decoded every record of the bucket; they now
+  skip records whose bytes can't hold the name and stop at the first match (and `DeleteExport`
+  at the first other export of the volume). The metadata manifest was rebuilt and hashed for
+  every pool on every pass; it's now rebuilt only after the database was written (its revision,
+  bbolt's last write transaction, changed), and idle passes write nothing. `Connections` runs
+  `ss` once per request instead of once per portal.
 - **Reconciler cost** (K-2 lab VM, 20 volumes and exports): a pass took 20 s and an idle minute
   started 943 processes; after 247f5ef 0.03 s (its reports reused) and 57. A group snapshot of 16
   volumes went from 6.4 s to 1.8 s.

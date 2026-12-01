@@ -27,6 +27,9 @@ var (
 type Store interface {
 	// Lifecycle
 	Close() error
+	// Revision identifies the store's state: it changes with every committed write and with
+	// nothing else, so an unchanged revision means nothing was written in between.
+	Revision() (uint64, error)
 
 	// System & Auth
 	GetSystemConfig() (*SystemConfig, error)
