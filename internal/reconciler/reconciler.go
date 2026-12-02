@@ -268,7 +268,7 @@ func (r *Reconciler) enforceWriteCache(p *pass) {
 				r.cacheRefused = map[string]bool{}
 			}
 			r.cacheRefused[d.ID] = true
-			r.logger.Warn("the drive refuses to turn its write cache off; it stays at risk on power loss", "disk", d.ID, "err", err)
+			r.logger.Warn("the drive refuses to turn its write cache off, as its policy asks; it stays on", "disk", d.ID, "err", err)
 		} else {
 			delete(r.cacheRefused, d.ID)
 			p.repaired++
@@ -674,8 +674,8 @@ func poolDurability(pool *store.Pool, disks []*store.Disk) store.Durability {
 			return store.DurabilityUnknown
 		}
 		switch disks[i].Durability() {
-		case store.DurabilityAtRisk:
-			return store.DurabilityAtRisk
+		case store.DurabilityVolatileCache:
+			return store.DurabilityVolatileCache
 		case store.DurabilityUnknown:
 			out = store.DurabilityUnknown
 		}

@@ -127,8 +127,8 @@ func TestRenderRulesAppliesSettings(t *testing.T) {
 		}
 	}
 	rules, _ := Rules(settings)
-	if len(rules) != 32 {
-		t.Errorf("%d rules listed, want 32 (the watchdog isn't tunable)", len(rules))
+	if len(rules) != 31 {
+		t.Errorf("%d rules listed, want 31 (the watchdog isn't tunable)", len(rules))
 	}
 }
 

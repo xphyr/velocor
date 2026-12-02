@@ -418,16 +418,21 @@ const (
 	WriteCachePolicyDisabled WriteCachePolicy = "DISABLED" // turn it off and keep it off
 )
 
-// Durability says whether a write the drive has acknowledged survives a power cut.
+// Durability says when a write the drive has acknowledged survives a power cut. It is
+// information, not a warning: flushes and FUA writes reach the drives through md, dm, nvmet and
+// LIO, and both targets tell hosts about a volatile cache, so a host's flushed writes are durable
+// either way (docs/review-history.md, "Durability is information").
 type Durability string
 
 const (
+	// DurabilityDurable: every acknowledged write is on durable media (no volatile write cache,
+	// or the drive is declared power-loss protected).
 	DurabilityDurable Durability = "DURABLE"
-	// DurabilityAtRisk: the drive caches writes in volatile memory and isn't declared
-	// power-loss protected: writes it has acknowledged can be lost on power failure unless the
-	// host flushed them (flushes and FUA writes do reach the drives).
-	DurabilityAtRisk  Durability = "AT_RISK"
-	DurabilityUnknown Durability = "UNKNOWN"
+	// DurabilityVolatileCache: the drive caches writes in volatile memory and isn't declared
+	// power-loss protected. Writes are durable once the host flushes them, as on any disk with a
+	// write cache; writes it hasn't flushed yet can be lost on power failure.
+	DurabilityVolatileCache Durability = "VOLATILE_CACHE"
+	DurabilityUnknown       Durability = "UNKNOWN"
 )
 
 // Durability derives the disk's durability from its write cache and the operator's
@@ -437,7 +442,7 @@ func (d *Disk) Durability() Durability {
 	case d.PowerLossProtected, d.WriteCache == WriteCacheWriteThrough:
 		return DurabilityDurable
 	case d.WriteCache == WriteCacheWriteBack:
-		return DurabilityAtRisk
+		return DurabilityVolatileCache
 	default:
 		return DurabilityUnknown
 	}
@@ -460,8 +465,8 @@ type Pool struct {
 	RaidLevel RaidLevel `json:"raid_level"`
 	// DiskIDs are the disks in the pool's RAID slots (ACTIVE or REBUILDING), in slot order.
 	DiskIDs []string `json:"disk_ids"`
-	// Durability is the weakest of the member disks' (maintained by the reconciler): AT_RISK
-	// when any member can lose acknowledged writes on power loss (docs/review-history.md P0-4).
+	// Durability is the weakest of the member disks' (maintained by the reconciler):
+	// VOLATILE_CACHE when any member caches writes until the host flushes them.
 	Durability Durability `json:"durability,omitempty"`
 	// Members is the state of every RAID slot (maintained by the reconciler from the data plane).
 	Members []PoolMember `json:"members,omitempty"`

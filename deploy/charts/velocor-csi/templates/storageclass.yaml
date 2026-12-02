@@ -1,3 +1,15 @@
+{{- /*
+Volumes are always thin since 0.2.0, and new classes don't carry the old `thin` parameter. A class
+created by an older chart keeps it: Kubernetes refuses any change to a StorageClass's parameters,
+so dropping it would fail the upgrade. On `helm template` and dry runs lookup finds nothing.
+*/}}
+{{- define "velocor-csi.legacyThin" -}}
+{{- $root := index . 0 -}}
+{{- $sc := lookup "storage.k8s.io/v1" "StorageClass" "" (index . 1) -}}
+{{- if and $sc $sc.parameters (hasKey $sc.parameters "thin") }}
+  thin: {{ index $sc.parameters "thin" | quote }}
+{{- end -}}
+{{- end -}}
 {{- if .Values.storageClasses.nvmeTcp.enabled }}
 apiVersion: storage.k8s.io/v1
 kind: StorageClass
@@ -15,7 +27,7 @@ reclaimPolicy: {{ .Values.storageClasses.nvmeTcp.reclaimPolicy }}
 volumeBindingMode: {{ .Values.storageClasses.nvmeTcp.volumeBindingMode }}
 parameters:
   protocol: NVMEOF_TCP
-  thin: {{ .Values.storageClasses.nvmeTcp.thin | quote }}
+  {{- include "velocor-csi.legacyThin" (list . .Values.storageClasses.nvmeTcp.name) }}
   csi.storage.k8s.io/fstype: {{ .Values.storageClasses.nvmeTcp.fsType | quote }}
   {{- if .Values.storageClasses.nvmeTcp.pool }}
   pool: {{ .Values.storageClasses.nvmeTcp.pool | quote }}
@@ -42,7 +54,7 @@ reclaimPolicy: {{ .Values.storageClasses.iscsi.reclaimPolicy }}
 volumeBindingMode: {{ .Values.storageClasses.iscsi.volumeBindingMode }}
 parameters:
   protocol: ISCSI
-  thin: {{ .Values.storageClasses.iscsi.thin | quote }}
+  {{- include "velocor-csi.legacyThin" (list . .Values.storageClasses.iscsi.name) }}
   csi.storage.k8s.io/fstype: {{ .Values.storageClasses.iscsi.fsType | quote }}
   {{- if .Values.storageClasses.iscsi.pool }}
   pool: {{ .Values.storageClasses.iscsi.pool | quote }}

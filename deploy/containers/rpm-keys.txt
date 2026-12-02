@@ -1,0 +1,4 @@
+# Signing keys whose RPMs the images may contain (deploy/containers/rpm-manifest.sh), one per line:
+# the key's OpenPGP fingerprint, then its name. A new Fedora release brings a new key: add it here
+# when the bases move (TODO B24).
+4f50a6114cd5c6976a7f1179655a4b02f577861e Fedora (45) <fedora-45-primary@fedoraproject.org>

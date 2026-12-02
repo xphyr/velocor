@@ -49,6 +49,10 @@ RUN dnf install -y \
     dnf clean all && \
     rm -rf /var/cache /var/log/dnf* /var/log/yum*
 
+# Record every RPM in the image, and refuse any not signed by a trusted key (TODO B14).
+COPY deploy/containers/rpm-manifest.sh deploy/containers/rpm-keys.txt /usr/share/velocor/rpm/
+RUN /usr/share/velocor/rpm/rpm-manifest.sh /usr/share/velocor/rpms.txt /usr/share/velocor/rpm/rpm-keys.txt
+
 # No TCP autocorking: it held each NVMe/TCP read's small response until the NIC reported the
 # data packet sent (lazily on virtio-net), adding ~1 ms to every small read (measured 2026-11-18).
 RUN mkdir -p \

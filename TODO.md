@@ -18,15 +18,8 @@ K-3 and what each found are in [docs/review-history.md](docs/review-history.md),
 [docs/design/kernel-dataplane.md](docs/design/kernel-dataplane.md).
 
 - [ ] **K-4 (rest).**
-  - the soak (12 h, then 24 h) on both clusters with the fixes below;
-  - rebuild the P0-1 lab VM, which still runs SPDK;
-  - *decision:* pool durability. Flushes and FUA writes now reach the drives, so a volatile write
-    cache no longer loses writes a host flushed: the AT_RISK rating and the write-cache policy
-    (P0-4) can become information instead of a warning;
-  - *decision:* [docs/upstream](docs/upstream) (our SPDK findings): keep as a record, send, or
-    delete;
-  - the `thin` StorageClass parameter goes with the next chart that changes the classes anyway (a
-    class's parameters can't be changed by an upgrade).
+  - the 24 h soak on both clusters (the 12 h one passed, see review-history.md K-4);
+  - rebuild the P0-1 lab VM, which still runs SPDK.
 - [ ] **K-3 (rest). Performance to look at on real hardware:**
   - iSCSI 4k random read 23.6k IOPS (SPDK 34.3k): LIO runs a connection in one receive thread,
     and the host opens one session. More sessions per volume (P1-13) would spread it.
@@ -45,12 +38,6 @@ doesn't block the rest.
   and NVMe DH-HMAC-CHAP with secrets stored encrypted (and kept out of pool metadata copies, like
   today's CHAP fields); the CSI node plugin registers the host's real hostnqn / IQN instead of
   names derived from the node name.
-- [ ] **B14. RPM packages in image builds are not pinned.** Base images are pinned (or rolling by
-  decision, B17), but `dnf install` takes whatever the mirrors have. *Option:* RPM lockfiles
-  (e.g. rpm-lockfile-prototype) for the OS image.
-- [ ] **P1-6. State the single-node scope.** One appliance, one copy of each pool, no HA (ANA
-  states are modelled but unused). Document it, with what hosts see during an appliance reboot
-  (NVMe/TCP I/O stalls; the CSI driver never gives up the controller).
 - [ ] **Hardware validation:** everything under [Waiting on real hardware](#waiting-on-real-hardware).
 - [ ] **B16 (rest).** The pre-review `latest` tags on ghcr.io (build 977d4ae, 2026-11-14) stay
   until the first final release replaces them; check they did.

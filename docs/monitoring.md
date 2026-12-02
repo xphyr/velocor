@@ -105,7 +105,6 @@ selector plus an `Endpoints` and a `ServiceMonitor`) with `job: velocor`, the to
 | `VelocorScrubRepairFailed` | critical | A scrub couldn't rewrite a damaged copy (the member was failed) |
 | `VelocorPoolRebuilding` | warning | A pool is rebuilding (no redundancy until it finishes) |
 | `VelocorRebuildStalled` | warning | A rebuild has made no progress for two hours |
-| `VelocorPoolDurabilityAtRisk` | warning | A pool may lose acknowledged writes on power loss (P0-4) |
 | `VelocorPoolMetadataCopyFailing` | warning | The on-pool copy of the database can't be written for 30 minutes |
 | `VelocorScrubRepaired` | warning | The current or last scrub rewrote unreadable copies or found differing ones |
 | `VelocorScrubOverdue` | warning | A pool hasn't completed a scheduled scrub for twice the interval |
@@ -152,7 +151,7 @@ ends and a new one starts.
 | `velocor_pool_member_rebuild_ratio` | `pool`, `slot`, `disk` | Rebuild progress, 0–1 (while rebuilding) |
 | `velocor_pool_member_bad_block_bytes` | `pool`, `slot`, `disk` | Bad blocks recorded on an active member (kernel data plane: md's bad-block log) |
 | `velocor_pool_unreadable_bytes` | `pool` | How much of the pool no disk can supply (bad blocks on every copy): lost data |
-| `velocor_pool_durability` | `pool`, `durability` | DURABLE, AT_RISK or UNKNOWN |
+| `velocor_pool_durability` | `pool`, `durability` | DURABLE, VOLATILE_CACHE (writes durable once hosts flush them) or UNKNOWN; information, no alert |
 | `velocor_pool_space_state` | `pool`, `state` | 0 OK, 1 WARNING, 2 CRITICAL, 3 FULL |
 | `velocor_pool_used_ratio` | `pool` | Allocated fraction of the volume store |
 | `velocor_pool_thin_metadata_used_ratio` | `pool` | How full the thin pool's metadata is |

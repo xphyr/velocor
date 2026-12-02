@@ -143,9 +143,14 @@ clean:
 
 images: image-velod image-csi
 
+# Each image build also copies the image's RPM manifest to $(RPM_DIR) (TODO B14): compare two
+# builds with `hack/rpms.sh diff <old> <new>`.
+RPM_DIR := $(BINARY_DIR)/rpms
+
 image-velod:
 	$(call base-pin,FEDORA_MINIMAL_IMAGE,$(FEDORA_MINIMAL_IMAGE)) \
 	$(PODMAN) build $(LABEL_ARGS) $$base_args $(GO_BUILD_ARGS) -t $(VELOD_IMAGE) -f deploy/containers/Containerfile.velod .
+	PODMAN=$(PODMAN) hack/rpms.sh get $(VELOD_IMAGE) $(RPM_DIR)/velocor-velod.txt
 
 # Always built as a manifest list (also for one platform) so single- and multi-arch builds push
 # the same way. The list is recreated each time; reusing it would accumulate old images.
@@ -165,6 +170,7 @@ image-csi:
 	    --platform $$platform --manifest $(CSI_IMAGE) -f deploy/containers/Containerfile.csi . || exit 1; \
 	done
 	PODMAN=$(PODMAN) hack/check-image-arch.sh $(CSI_IMAGE) $(CSI_TOOLS)
+	PODMAN=$(PODMAN) hack/rpms.sh get-list $(CSI_IMAGE) $(RPM_DIR) velocor-csi
 
 # Needs the velod image in the registry: its digest is resolved there and pinned.
 # The build pulls it, so registry credentials (REGISTRY_AUTH_FILE, else podman's default auth
@@ -180,6 +186,7 @@ image-os:
 		--build-arg VELOD_IMAGE=$$velod --build-arg IMAGE_TAG=$(TAG) \
 		--build-arg INSECURE_REGISTRY=$(INSECURE_REGISTRY) \
 		-t $(BOOTC_IMAGE) -f deploy/bootc/Containerfile .
+	PODMAN=$(PODMAN) hack/rpms.sh get $(BOOTC_IMAGE) $(RPM_DIR)/velocor-os.txt
 
 ## Push -------------------------------------------------------------------------------------
 

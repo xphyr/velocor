@@ -219,7 +219,8 @@ Flush and FUA now reach the drives through dm and md, and nvmet advertises a vol
 cache when the device has one, so hosts send flushes and get durable semantics with the cache
 on. The per-disk write-cache policy (P0-4) stays as an option and the PLP declaration as
 information; the default becomes "leave caches on". The power-pull test stays on the hardware
-list.
+list. Done in December 2026: the pool rating AT_RISK became VOLATILE_CACHE, shown as
+information, with no status warning or alert.
 
 ### 5.2 Disk identity and assembly
 
@@ -412,5 +413,6 @@ real-hardware list, P1-6 and L-5. Re-measured in the new stack: P2-10 recovery t
 - [docs/review-history.md](../review-history.md): the SPDK-era items by ID.
 - [docs/testing.md](../testing.md): the `blkdebug` recipe that found P0-7.
 - Earlier designs this supersedes in part: [P0-1 disk replacement](p0-1-disk-replacement.md),
-  [P0-3 metadata recovery](p0-3-metadata-recovery.md) (the ublk mechanism), and the SPDK
-  patches in `deploy/containers/spdk-patches/`.
+  [P0-3 metadata recovery](p0-3-metadata-recovery.md) (the ublk mechanism).
+- [archive/spdk.md](../archive/spdk.md): everything we found in SPDK, the five patches (in git
+  at e3a081b) and the upstream write-ups that were never sent.

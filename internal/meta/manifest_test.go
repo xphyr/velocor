@@ -70,7 +70,7 @@ func TestDigestIgnoresLiveFigures(t *testing.T) {
 	b := manifest(9, "p")
 	b.Pool.FreeBytes, b.Pool.SpaceState, b.Pool.MetaGeneration = 123, store.SpaceStateWarning, 9
 	b.Pool.ThinMetadataBytes, b.Pool.ThinMetadataUsedBytes, b.Pool.UnreadableBytes = 1<<30, 1<<20, 4096
-	b.Pool.LostData, b.Pool.Durability = []store.LostExtent{{}}, store.DurabilityAtRisk
+	b.Pool.LostData, b.Pool.Durability = []store.LostExtent{{}}, store.DurabilityVolatileCache
 	b.Volumes[0].AllocatedBytes = 1 << 20
 	if a.Digest() != b.Digest() {
 		t.Fatal("generation and live figures must not change the digest")
