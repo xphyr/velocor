@@ -11,7 +11,7 @@ func TestDiskDurability(t *testing.T) {
 		plp   bool
 		want  Durability
 	}{
-		{WriteCacheWriteBack, false, DurabilityAtRisk},
+		{WriteCacheWriteBack, false, DurabilityVolatileCache},
 		{WriteCacheWriteBack, true, DurabilityDurable},
 		{WriteCacheWriteThrough, false, DurabilityDurable},
 		{WriteCacheUnknown, false, DurabilityUnknown},

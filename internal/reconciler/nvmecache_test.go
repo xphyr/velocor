@@ -22,8 +22,8 @@ func TestNVMeWriteCacheKeptOffAndPoolDurability(t *testing.T) {
 	if d, _ := e.st.GetDisk("disk-b"); d.WriteCache != store.WriteCacheWriteThrough {
 		t.Fatalf("disk-b (no volatile cache): %s", d.WriteCache)
 	}
-	if p := e.pool(); p.Durability != store.DurabilityAtRisk {
-		t.Fatalf("pool durability %s, want AT_RISK", p.Durability)
+	if p := e.pool(); p.Durability != store.DurabilityVolatileCache {
+		t.Fatalf("pool durability %s, want VOLATILE_CACHE", p.Durability)
 	}
 
 	if _, err := e.st.MutateDisk("disk-a", func(d *store.Disk) error { d.WriteCachePolicy = store.WriteCachePolicyDisabled; return nil }); err != nil {
@@ -44,15 +44,15 @@ func TestNVMeWriteCacheKeptOffAndPoolDurability(t *testing.T) {
 		t.Fatal("a re-enabled cache was not switched off again")
 	}
 
-	// A drive that refuses: recorded, not retried, pool at risk, pass clean.
+	// A drive that refuses: recorded, not retried, pool on a volatile cache, pass clean.
 	e.fake.SetNVMeCache("0000:01:00.0", planetest.NVMeCache{Present: true, Enabled: true, Refuse: true})
 	st := e.reconcile()
 	d, _ := e.st.GetDisk("disk-a")
 	if !strings.Contains(d.WriteCacheError, "refused") || strings.Contains(strings.Join(st.DegradedResources, " "), "disk-a") {
 		t.Fatalf("refusal: %q, degraded %v", d.WriteCacheError, st.DegradedResources)
 	}
-	if p := e.pool(); p.Durability != store.DurabilityAtRisk || p.ID != pool.ID {
-		t.Fatalf("pool durability %s, want AT_RISK", p.Durability)
+	if p := e.pool(); p.Durability != store.DurabilityVolatileCache || p.ID != pool.ID {
+		t.Fatalf("pool durability %s, want VOLATILE_CACHE", p.Durability)
 	}
 	before := e.fake.CallCount("SetNVMeWriteCache")
 	e.reconcile()

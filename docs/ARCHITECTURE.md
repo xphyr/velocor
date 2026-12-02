@@ -28,6 +28,58 @@
    - `velod` serves REST/JSON (plain `net/http`), an OpenAPI v3 spec, Prometheus `/metrics` (READONLY token required unless `--metrics-public`), and the embedded Web UI (`go:embed`) on a single TLS port (`:8443`). The `.proto` files under `api/` describe the resource model but are not served; there is no gRPC API.
    - A single Auth Interceptor validates both human admin JWT sessions and scoped Personal/Service Access Tokens (`velo_pat_...`) with RBAC roles (`admin`, `csi-provisioner`, `readonly`).
 
+## Scope: one appliance
+
+Velocor is a single-node appliance. Each pool is one md array on one appliance's own disks:
+- there is no second copy on another appliance;
+- there is no failover;
+- there are no multipath links between appliances. The ANA states in `api/proto` are a
+  placeholder for that later feature, and nothing uses them.
+
+Several portals on one appliance give hosts several network paths (NVMe/TCP native multipath),
+but they all end at the same box.
+
+**What protects data:** RAID inside the appliance, scheduled scrubs, a copy of each pool's
+configuration on the pool itself, and local database backups. Snapshots live on the same pool,
+so they are not backups. Copies off the appliance come from a backup tool, through CSI snapshots
+or changed-block tracking.
+
+**What hosts see while the appliance is down.** Whenever the appliance is down, every volume on
+it is unavailable. That includes a reboot, an OS upgrade (which needs a reboot), a crash and a
+power cut.
+
+- **Restarting or upgrading velod:** hosts see nothing. The data plane is the kernel, and velod
+  is never in the I/O path.
+- **Rebooting the appliance:**
+  - Connections drop without notice. Exports aren't stopped first (TODO P1-7).
+  - The API refuses to reboot while hosts are connected, unless the request says `force`. Its
+    refusal lists the connected hosts.
+  - At boot, velod assembles the pools and puts the exports back; the kernel doesn't keep them
+    across a reboot.
+  - On the test appliance (a 4-vCPU VM), the API was back about 70 s after an upgrade reboot.
+    Real servers add their firmware's start-up time, often minutes.
+- **NVMe/TCP hosts connected by the CSI driver** (`--ctrl-loss-tmo=-1 --reconnect-delay=5`):
+  - I/O waits, and applications block on it, for as long as the appliance is away;
+  - the host retries every 5 s and never gives up the controller;
+  - I/O resumes when the exports are back;
+  - only the applications' own timeouts can fail it.
+- **NVMe/TCP hosts connected by hand:** `nvme connect` gives up after its default
+  `ctrl_loss_tmo` of 600 s, then fails I/O. Use `--ctrl-loss-tmo=-1` to wait like the CSI driver.
+- **iSCSI hosts, by the CSI driver or by hand:**
+  - open-iscsi waits `replacement_timeout` (120 s by default), then fails I/O to the file system
+    or application;
+  - an appliance that takes longer than that to come back, as bare metal can, fails their I/O;
+  - raise `node.session.timeo.replacement_timeout` on the hosts if that matters. Having the CSI
+    node do it is TODO P2-10.
+- **Kubernetes:**
+  - pods using the volumes stall as described above;
+  - the CSI controller's calls (create, delete, snapshot, expand) fail and are retried by
+    Kubernetes until the API is back;
+  - nothing is lost or left half done (see the invariants below).
+
+**Plan reboots** like any single-controller array: move or stop the workloads first, or accept
+the stall.
+
 ## Data-Safety Invariants
 
 These rules are enforced in code and covered by tests: against an in-memory data plane

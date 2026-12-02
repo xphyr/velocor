@@ -8,7 +8,8 @@ the details. "Lab" means the test appliance (a KVM VM), the QEMU lab VM used for
 the two OpenShift test clusters (x86 and Arm).
 
 Design notes: [P0-1](design/p0-1-disk-replacement.md), [P0-2](design/p0-2-capacity.md),
-[P0-3](design/p0-3-metadata-recovery.md). Upstream write-ups: [docs/upstream](upstream/).
+[P0-3](design/p0-3-metadata-recovery.md). What we learned about SPDK, our patches and the
+unsent upstream write-ups: [archive/spdk.md](archive/spdk.md).
 How things are tested: [testing.md](testing.md).
 
 ## Data loss (P0)
@@ -47,15 +48,16 @@ How things are tested: [testing.md](testing.md).
   patch yet (that is L-1); instead each disk's volatile write cache is detected (kernel, or NVMe
   Identify/Get Features through SPDK), operators can declare power-loss protection, and a
   per-disk policy switches the cache off (SCSI mode select; NVMe Set Features, saved when
-  supported) and keeps it off. Disks and pools carry `durability` (DURABLE / AT_RISK / UNKNOWN);
+  supported) and keeps it off. Disks and pools carry `durability` (DURABLE / AT_RISK / UNKNOWN;
+  AT_RISK is VOLATILE_CACHE and information since flushes reach the drives, see K-4);
   a drive refusing the change is recorded once, not retried every pass. 2b564cb (2026-11-16),
   d9cdd95, dfa39a5, 6ef4016, 981f6b3 (2026-11-18). Open: power-pull test (waiting on hardware),
   L-1.
 - **P0-5. SPDK was killed 10 s into every shutdown** (podman's default): `StopTimeout=120`.
 - **P0-6. A failed io_uring setup crashed `spdk_tgt`.** Cause: SELinux (`container_t` may not use
   io_uring) plus a missing NULL check in SPDK's uring module
-  ([report](upstream/spdk-uring-channel-crash.md)). `--ssd-bdev auto` (default) probes before
-  every SSD attach and falls back to AIO when unsure. 15c252b (2026-11-19). Open: upstream.
+  ([archive](archive/spdk.md#32-p0-6-a-failed-io_uring-setup-crashed-spdk_tgt)). `--ssd-bdev auto` (default) probes before
+  every SSD attach and falls back to AIO when unsure. 15c252b (2026-11-19). Not sent upstream.
 
 ## Outages, lock-outs, things operators couldn't see (P1)
 
@@ -89,7 +91,7 @@ How things are tested: [testing.md](testing.md).
   WRITE SAME as one bdev write per block; the flood emptied the bdev_io pool and starved the
   blobstore metadata thread's cluster allocations. SPDK patch 0001 bounds the fan-out (all-zero
   WRITE SAME becomes one write-zeroes). Lab: `mkfs.ext4` over existing data in under a second.
-  559ea38 (2026-11-17); [upstream guide](upstream/spdk-scsi-write-same.md). Open: upstream.
+  559ea38 (2026-11-17); [archive](archive/spdk.md#31-p1-10-iscsi-write-same-deadlocked-the-target-on-thin-volumes). Not sent upstream.
 - **P1-11. One stuck volume blocked a whole CSI node.** Per-volume locks; block devices flushed
   before disconnect; detach failures returned. fbf9748 (2026-11-16).
 - **P1-12. KubeVirt live migration.** Raw block volumes can be ReadWriteMany (one shared export,
@@ -108,7 +110,7 @@ How things are tested: [testing.md](testing.md).
   SPDK patch 0003 `bdev_lvol_snapshot_group` quiesces every member bdev, snapshots all, resumes,
   in one call (5 s timeout -> 503 / CSI Unavailable). Lab: dependent writes over NVMe/TCP and
   iSCSI, group snapshots through the API and Kubernetes VolumeGroupSnapshots, all consistent.
-  1b4513e, 01e8a55 (2026-11-19). Open: upstream.
+  1b4513e, 01e8a55 (2026-11-19).
 
 ## Hardening (P2)
 
@@ -240,6 +242,35 @@ SPDK (design note, performance.md).
   every pool on every pass; it's now rebuilt only after the database was written (its revision,
   bbolt's last write transaction, changed), and idle passes write nothing. `Connections` runs
   `ss` once per request instead of once per portal.
+- **Durability is information** (K-4 decision, 2026-12-02). Flushes and FUA writes reach the
+  drives through dm and md, and nvmet and LIO tell hosts about a volatile cache. So a drive's cache
+  no longer loses writes a host flushed. The pool and disk rating AT_RISK became VOLATILE_CACHE,
+  shown as information. The status warning for it and the `VelocorPoolDurabilityAtRisk` alert are
+  gone. A drive that refuses an operator's cache-off policy is still a warning. The policy (P0-4)
+  and the power-loss-protection declaration stay as options.
+- **SPDK archived.** `docs/upstream` (the two unsent SPDK write-ups) and everything else we learned
+  about SPDK are in one record, [archive/spdk.md](archive/spdk.md): its bugs and gaps, the five
+  patches, the performance findings, the operational lessons and the decision to leave.
+- **P1-6. Single-node scope stated.** [ARCHITECTURE.md](ARCHITECTURE.md#scope-one-appliance) and
+  the README now say that there is no high availability. They also say what hosts see while the
+  appliance reboots: NVMe/TCP hosts on the CSI driver wait and resume; iSCSI hosts fail I/O after
+  open-iscsi's 120 s `replacement_timeout` (raising it is P2-10).
+- **B14. RPM contents recorded, not locked** (decided 2026-12-02). Fedora's update repositories keep
+  only the newest build of each package and the bases roll (B17), so versions aren't pinned.
+  Instead:
+  - every image carries `/usr/share/velocor/rpms.txt` (each package's version, arch and signing
+    key), written by `deploy/containers/rpm-manifest.sh`;
+  - a package not signed by a key in `deploy/containers/rpm-keys.txt` fails the build, base
+    packages included;
+  - builds copy the manifests to `bin/rpms/`, CI keeps them as an artifact and releases attach
+    them;
+  - `hack/rpms.sh diff <old> <new>` lists what changed between two builds.
+- **The `thin` StorageClass parameter** (ignored since volumes are always thin) is no longer in
+  the shipped classes. The chart keeps it on classes an older chart made, by looking them up,
+  since a class's parameters can't change.
+- **Soak, 12 h** (dev-1541f2a, 2026-12-01/02): both clusters, 4 workers each (NVMe/TCP and iSCSI),
+  24 MB/s, 144 cycles. Results: 0 failures, 0 bad blocks in 48 snapshot verifications per
+  cluster, 11 planned pod restarts each, worst pause 0.56 s, no pause of 1 s or more.
 - **Reconciler cost** (K-2 lab VM, 20 volumes and exports): a pass took 20 s and an idle minute
   started 943 processes; after 247f5ef 0.03 s (its reports reused) and 57. A group snapshot of 16
   volumes went from 6.4 s to 1.8 s.

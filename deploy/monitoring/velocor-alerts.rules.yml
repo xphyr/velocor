@@ -99,14 +99,6 @@ groups:
           summary: "Rebuild of pool {{ $labels.pool }} (slot {{ $labels.slot }}) has made no progress for two hours"
           description: "Rebuild progress is stuck at {{ $value | humanizePercentage }}."
 
-      - alert: VelocorPoolDurabilityAtRisk
-        expr: velocor_pool_durability{durability="AT_RISK"} == 1
-        for: 15m
-        labels: {severity: warning}
-        annotations:
-          summary: "Pool {{ $labels.pool }} may lose acknowledged writes on power loss"
-          description: "A member drive caches writes and has no power-loss protection, and its write cache couldn't be turned off. See the pool's durability on the appliance."
-
       - alert: VelocorPoolMetadataCopyFailing
         expr: velocor_pool_metadata_copy_failed == 1
         for: 30m

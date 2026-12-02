@@ -57,6 +57,12 @@ The data plane is the kernel of a thin, immutable `fedora-bootc:45` host OS; the
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for a detailed breakdown of the storage hierarchy and control/data plane separation.
 
+**Scope: one appliance.** Velocor has no high availability. Each pool lives on one appliance's disks, protected by RAID, and nothing replicates it to another appliance. While the appliance reboots, for example for an OS upgrade, its volumes are unavailable:
+- NVMe/TCP hosts connected by the CSI driver wait and resume;
+- iSCSI hosts fail I/O after open-iscsi's `replacement_timeout` (120 s by default).
+
+See [Scope: one appliance](docs/ARCHITECTURE.md#scope-one-appliance).
+
 ---
 
 ## Building from Source
@@ -572,7 +578,7 @@ kubectl get storageclass
 | :--- | :--- | :--- | :--- |
 | `protocol` | `NVMEOF_TCP`, `ISCSI` | `NVMEOF_TCP` | SAN transport protocol used to export the volume to Kubernetes nodes. |
 | `pool` | Pool ID or Pool Name | Auto-selected | Target Velocor storage pool. If omitted, selects the first online pool with sufficient free space. |
-| `thin` | | | Ignored: volumes are always thin-provisioned. (Kept in the shipped classes, as a StorageClass's parameters can't change.) |
+| `thin` | | | Ignored: volumes are always thin-provisioned. The shipped classes no longer set it. The Helm chart keeps it on classes an older chart created, because a StorageClass's parameters can't change. The static manifest can't do that: before re-applying it over an older install, delete the two classes (`kubectl delete storageclass velocor-nvme-tcp velocor-iscsi`). Existing volumes keep working. |
 | `portals` | Portal names or IDs, comma-separated | The chart's `defaultPortals`, else the protocol's only portal | Portals the class's volumes are exported on, all of the class's protocol. See below. |
 | `csi.storage.k8s.io/fstype` | `ext4`, `xfs` | `ext4` | Filesystem formatted onto mounted volumes by the CSI node plugin. |
 

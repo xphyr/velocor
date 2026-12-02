@@ -204,7 +204,7 @@ func poolMetrics(m *metricSet, pools []*store.Pool, vols []*store.Volume) {
 		hHealth    = "A pool's health (ONLINE, DEGRADED, REBUILDING, FAULTED, OFFLINE, UNAVAILABLE, ...), as the status label."
 		hMembers   = "A pool's RAID members by state (ACTIVE, REBUILDING, FAILED, MISSING)."
 		hRebuild   = "Rebuild progress of a pool member being rebuilt, 0 to 1."
-		hDurable   = "Whether writes a pool acknowledges are durable: DURABLE, AT_RISK (a member caches writes without power-loss protection) or UNKNOWN, as the durability label."
+		hDurable   = "Whether writes a pool acknowledges are durable: DURABLE, VOLATILE_CACHE (a member caches writes until hosts flush them, without power-loss protection) or UNKNOWN, as the durability label."
 		hMetaFail  = "Whether writing the pool's on-pool metadata copy failed on the last attempt."
 		hMetaAt    = "When the pool's on-pool metadata copy was last written."
 		hState     = "Pool space state: 0 OK, 1 WARNING, 2 CRITICAL (growth refused), 3 FULL (writes to new space fail)."

@@ -20,7 +20,7 @@ func TestDiskDurabilityAPI(t *testing.T) {
 	warned := func() bool {
 		_, st := h.do("GET", "/api/v1/system/status", h.admin, nil)
 		for _, w := range st["warnings"].([]any) {
-			if strings.Contains(w.(string), "Power loss can lose acknowledged writes on sdb") {
+			if strings.Contains(w.(string), "sdb") {
 				return true
 			}
 		}
@@ -28,11 +28,12 @@ func TestDiskDurabilityAPI(t *testing.T) {
 	}
 
 	_, resp := h.do("GET", "/api/v1/disks/ssd-1", h.admin, nil)
-	if got := resp["disk"].(map[string]any)["durability"]; got != string(store.DurabilityAtRisk) {
-		t.Fatalf("durability = %v, want AT_RISK", got)
+	if got := resp["disk"].(map[string]any)["durability"]; got != string(store.DurabilityVolatileCache) {
+		t.Fatalf("durability = %v, want VOLATILE_CACHE", got)
 	}
-	if !warned() {
-		t.Fatal("no status warning for a claimed disk with its write cache on")
+	// Flushes reach the drive, so a cache that is on is information, not a warning.
+	if warned() {
+		t.Fatal("status warning for a claimed disk with its write cache on")
 	}
 
 	code, resp := h.do("PATCH", "/api/v1/disks/ssd-1", h.admin, map[string]any{"power_loss_protected": true})
@@ -40,7 +41,7 @@ func TestDiskDurabilityAPI(t *testing.T) {
 		t.Fatalf("declare PLP: %d %v", code, resp)
 	}
 	if warned() {
-		t.Fatal("still warning after declaring the disk power-loss protected")
+		t.Fatal("warning after declaring the disk power-loss protected")
 	}
 
 	for _, c := range []struct {

@@ -435,19 +435,19 @@ function smartCell(d) {
     s.critical_warning && pill("Critical warning", "bad")];
 }
 
-// Write cache and durability (docs/review-history.md P0-4): SPDK doesn't pass flushes through volumes, so a
-// drive caching writes in volatile memory can lose acknowledged writes on power failure.
+// Write cache and durability (docs/review-history.md P0-4): flushes reach the drives, so a drive caching writes
+// in volatile memory keeps every write a host has flushed; only unflushed writes depend on the cache.
 function durabilityCell(d) {
   const notes = [d.write_cache_policy === "DISABLED" && (d.write_cache_error ? "can't be turned off: " + d.write_cache_error : "kept off by Velocor"), d.power_loss_protected && "declared power-loss protected"].filter(Boolean).join(", ");
   const cache = { WRITE_BACK: "Cache on", WRITE_THROUGH: "No volatile cache" }[d.write_cache] || "Cache unknown";
-  const p = { DURABLE: pill("Durable", "ok"), AT_RISK: pill("At risk", "warn"), UNKNOWN: pill("Unknown", "quiet") }[d.durability] || "-";
+  const p = { DURABLE: pill("Durable", "ok"), VOLATILE_CACHE: pill("Write cache", "quiet"), UNKNOWN: pill("Unknown", "quiet") }[d.durability] || "-";
   return [p, el("span", { class: "sub" }, notes ? `${cache}; ${notes}` : cache)];
 }
 
 function writeCacheDialog(d) {
   openDialog({
     title: `Write cache of ${d.name || d.id}`,
-    intro: "Velocor's volumes don't pass flushes down to the drives yet, so a drive that keeps writes in a volatile cache can lose writes the host was told are safe if power fails. Either turn the cache off (safe, but writes can get much slower and wear consumer drives faster) or, if the drive has power-loss protection, declare it.",
+    intro: "Hosts' flushes reach the drive, so writes are durable once a host flushes them, with the cache on or off; only writes not yet flushed are held in the cache. Leaving the cache on is normal and fastest. Turning it off makes every write durable when it is acknowledged, but writes can get much slower and wear consumer drives faster. If the drive has power-loss protection, declare it.",
     submit: "Save",
     fields: [
       { name: "policy", kind: "radio", label: "Write cache", value: d.write_cache_policy || "", options: [
@@ -524,10 +524,10 @@ function deletePoolDialog(p) {
   });
 }
 
-// A pool's durability: whether a power cut can lose writes its member disks acknowledged.
+// A pool's durability: when writes its member disks acknowledge survive a power cut (information).
 const DURABILITY = {
   DURABLE: ["durable", "ok", "Every member disk writes to durable media (no volatile write cache, or it is off, or the disk is power-loss protected)."],
-  AT_RISK: ["writes at risk", "warn", "A member disk has its volatile write cache on and isn't declared power-loss protected: a power cut can lose acknowledged writes. Turn the disk's cache off or declare it protected on its disk page."],
+  VOLATILE_CACHE: ["write cache", "", "A member disk caches writes in volatile memory and isn't declared power-loss protected. Writes are durable once the host flushes them, as on any disk with a write cache; hosts' file systems and databases flush where it matters."],
   UNKNOWN: ["unknown", "", "The write cache of a member disk could not be determined."],
 };
 const durabilityPill = (p) => DURABILITY[p.durability] && pill(DURABILITY[p.durability][0], DURABILITY[p.durability][1]);

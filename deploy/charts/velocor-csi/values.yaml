@@ -96,8 +96,6 @@ storageClasses:
     reclaimPolicy: Delete
     volumeBindingMode: Immediate
     allowVolumeExpansion: true
-    # Volumes are always thin: kept because a StorageClass's parameters can't be changed by an upgrade.
-    thin: "true"
     pool: ""
     fsType: ext4
     # Portals for this class's volumes (names or IDs, comma-separated); empty uses
@@ -111,7 +109,6 @@ storageClasses:
     reclaimPolicy: Delete
     volumeBindingMode: Immediate
     allowVolumeExpansion: true
-    thin: "true"
     pool: ""
     fsType: ext4
     # Portals for this class's volumes (names or IDs, comma-separated); empty uses

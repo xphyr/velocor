@@ -13,7 +13,8 @@ import (
 )
 
 // handleUpdateDisk changes a disk's operator settings: the power-loss-protection declaration and
-// the write cache policy (docs/review-history.md P0-4). Disabling the cache takes effect at once and is then
+// the write cache policy (docs/review-history.md P0-4; both optional since flushes reach the
+// drives). Disabling the cache takes effect at once and is then
 // enforced on every reconciler pass; going back to "leave" switches the cache on again.
 func (s *Server) handleUpdateDisk(w http.ResponseWriter, r *http.Request) {
 	var req struct {
@@ -97,44 +98,28 @@ func (s *Server) applyWriteCachePolicy(ctx context.Context, d *store.Disk) (stor
 	return state, err
 }
 
-// durabilityWarnings flags disks that can lose acknowledged writes on power failure.
+// durabilityWarnings flags disks whose write-cache policy asks for the cache off and that refuse.
+// A cache that is on is not a warning: flushes reach the drives, so writes are durable once the
+// host flushes them; the pool's durability rating says so as information.
 func (s *Server) durabilityWarnings() []string {
 	disks, err := s.store.ListDisks()
 	if err != nil {
 		return nil
 	}
-	var atRisk, refused, unknown []string
+	var refused []string
 	refusal := ""
 	for _, d := range disks {
-		if !d.Claimed && d.PoolID == "" {
+		if (!d.Claimed && d.PoolID == "") || d.WriteCacheError == "" || d.Durability() != store.DurabilityVolatileCache {
 			continue
 		}
-		switch d.Durability() {
-		case store.DurabilityAtRisk:
-			if d.WriteCacheError != "" {
-				refused = append(refused, d.Name)
-				if refusal == "" {
-					refusal = d.WriteCacheError
-				}
-				continue
-			}
-			atRisk = append(atRisk, d.Name)
-		case store.DurabilityUnknown:
-			unknown = append(unknown, d.Name)
+		refused = append(refused, d.Name)
+		if refusal == "" {
+			refusal = d.WriteCacheError
 		}
 	}
-	var out []string
+	if len(refused) == 0 {
+		return nil
+	}
 	slices.Sort(refused)
-	slices.Sort(atRisk)
-	slices.Sort(unknown)
-	if len(refused) > 0 {
-		out = append(out, fmt.Sprintf("The write cache of %s can't be turned off (%s), so power loss can lose acknowledged writes. Declare the disks power-loss protected if they are (e.g. a virtual disk whose host protects its cache), or set their write-cache policy to leave the drive alone.", strings.Join(refused, ", "), refusal))
-	}
-	if len(atRisk) > 0 {
-		out = append(out, fmt.Sprintf("Power loss can lose acknowledged writes on %s: the volatile write cache is on and the disk isn't declared power-loss protected. Disable the cache, or declare the disk protected if it is.", strings.Join(atRisk, ", ")))
-	}
-	if len(unknown) > 0 {
-		out = append(out, fmt.Sprintf("The write cache of %s could not be determined.", strings.Join(unknown, ", ")))
-	}
-	return out
+	return []string{fmt.Sprintf("The write cache of %s can't be turned off (%s), as their write-cache policy asks. Writes stay durable once hosts flush them; set the policy to leave the drive alone, or declare the disks power-loss protected if they are.", strings.Join(refused, ", "), refusal)}
 }

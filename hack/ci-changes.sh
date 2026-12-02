@@ -23,7 +23,7 @@ while IFS= read -r f; do
     # Go code, and the alert rules velod embeds.
     cmd/* | internal/* | go.mod | go.sum | deploy/monitoring/*) go=true ;;
     # Everything else that goes into an image.
-    deploy/containers/* | deploy/bootc/* | deploy/quadlets/* | hack/build-qcow2.sh | hack/pin-image.sh) images=true ;;
+    deploy/containers/* | deploy/bootc/* | deploy/quadlets/* | hack/build-qcow2.sh | hack/pin-image.sh | hack/rpms.sh) images=true ;;
     # Anything else (the workflow, the Makefile, renovate.json, a new directory): run everything.
     *) all=true ;;
   esac

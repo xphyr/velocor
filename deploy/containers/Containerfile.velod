@@ -23,6 +23,9 @@ RUN LDFLAGS="-s -w -X github.com/velocor/velocor/internal/version.Version=${VERS
 FROM ${FEDORA_MINIMAL_IMAGE}
 
 RUN mkdir -p /var/lib/velocor /run/velocor
+# Record every RPM in the image, and refuse any not signed by a trusted key (TODO B14).
+COPY deploy/containers/rpm-manifest.sh deploy/containers/rpm-keys.txt /usr/share/velocor/rpm/
+RUN /usr/share/velocor/rpm/rpm-manifest.sh /usr/share/velocor/rpms.txt /usr/share/velocor/rpm/rpm-keys.txt
 COPY --from=builder /out/velod /usr/bin/velod
 COPY --from=builder /out/veloctl /usr/bin/veloctl
 

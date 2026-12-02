@@ -38,7 +38,7 @@ func (r *Reconciler) nvmeWriteCache(ctx context.Context, p *pass) {
 					r.cacheRefused = map[string]bool{}
 				}
 				r.cacheRefused[d.ID] = true
-				r.logger.Warn("the drive refuses to turn its write cache off; it stays at risk on power loss", "disk", d.ID, "err", err)
+				r.logger.Warn("the drive refuses to turn its write cache off, as its policy asks; it stays on", "disk", d.ID, "err", err)
 			} else {
 				msg = ""
 				delete(r.cacheRefused, d.ID)

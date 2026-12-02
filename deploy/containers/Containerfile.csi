@@ -22,6 +22,9 @@ RUN GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
 FROM ${FEDORA_MINIMAL_IMAGE}
 
 RUN microdnf install -y nvme-cli iscsi-initiator-utils e2fsprogs xfsprogs util-linux && microdnf clean all
+# Record every RPM in the image, and refuse any not signed by a trusted key (TODO B14).
+COPY deploy/containers/rpm-manifest.sh deploy/containers/rpm-keys.txt /usr/share/velocor/rpm/
+RUN /usr/share/velocor/rpm/rpm-manifest.sh /usr/share/velocor/rpms.txt /usr/share/velocor/rpm/rpm-keys.txt
 RUN mkdir -p /csi /var/lib/kubelet
 
 COPY --from=builder /out/velocor-csi /usr/bin/velocor-csi
