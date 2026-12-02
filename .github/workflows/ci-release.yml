@@ -404,7 +404,7 @@ jobs:
             dist/veloctl-*.tar.gz
             dist/veloctl-*.zip
             dist/velocor-csi-*.tgz
-      - uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+      - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           # v0.1.0-rc.1 and the like: a pre-release, never shown as the latest release.
           prerelease: ${{ contains(github.ref_name, '-') }}
