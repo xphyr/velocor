@@ -257,7 +257,8 @@ func (p *Plane) StartScrub(_ context.Context, array string, repair bool, mbps ui
 		return errors.Join(err, p.k.SetSyncSpeedMax(array, "system"))
 	}
 	p.mu.Lock()
-	p.scrubs[array] = &scrubRun{Repair: repair, Start: offsetBlocks, Last: offsetBlocks, Degraded: st.Degraded}
+	p.scrubs[array] = &scrubRun{Repair: repair, Start: offsetBlocks, Last: offsetBlocks, Degraded: st.Degraded,
+		BadAtStart: badBySlot(st), LostAtStart: unreadableOf(st).sectors}
 	p.saveScrubsLocked()
 	p.mu.Unlock()
 	return nil
@@ -283,6 +284,38 @@ func (p *Plane) StopScrub(_ context.Context, array string) error {
 	return p.k.SetSyncSpeedMax(array, "system")
 }
 
+// badBySlot is the bad-block log size (sectors) of each in-sync member, by slot.
+func badBySlot(st *kernel.ArrayStatus) map[int]uint64 {
+	bad := map[int]uint64{}
+	for _, m := range st.Members {
+		if m.Slot >= 0 && m.Has("in_sync") && !m.Has("faulty") {
+			bad[m.Slot] = m.BadSectors()
+		}
+	}
+	return bad
+}
+
+// scrubFindings is what a scrub couldn't repair, from md's bad-block logs: md rewrites a block
+// one member can't read from a good copy (in a check too) and counts it as a mismatch; when
+// that write fails it records the block as bad on the member (and fails the member only if
+// its log is full). So the sectors the logs gained while the scrub ran are its failed repair
+// writes, and those no copy can supply any more are lost. A host write failing meanwhile is
+// counted too; a log shrinking (a later write succeeded) or a member leaving counts as none.
+func scrubFindings(run *scrubRun, st *kernel.ArrayStatus) (writeErrors, unrecoverable uint64) {
+	if run.BadAtStart == nil {
+		return 0, 0
+	}
+	for slot, n := range badBySlot(st) {
+		if was := run.BadAtStart[slot]; n > was {
+			writeErrors += n - was
+		}
+	}
+	if lost := unreadableOf(st).sectors; lost > run.LostAtStart {
+		unrecoverable = lost - run.LostAtStart
+	}
+	return writeErrors, unrecoverable
+}
+
 func scrubbing(st *kernel.ArrayStatus) bool {
 	return st.SyncAction == "check" || st.SyncAction == "repair"
 }
@@ -302,6 +335,7 @@ func (p *Plane) scrubOf(name string, st *kernel.ArrayStatus) *dataplane.Scrub {
 		if run != nil {
 			sc.StartOffsetBlocks = run.Start
 			run.Last = max(run.Last, st.SyncDone)
+			sc.WriteErrors, sc.UnrecoverableBlocks = scrubFindings(run, st)
 		}
 		if sc.Repair {
 			sc.MismatchRepairedBlocks = sc.MismatchedBlocks
@@ -325,10 +359,12 @@ func (p *Plane) scrubOf(name string, st *kernel.ArrayStatus) *dataplane.Scrub {
 		default:
 			return nil // md doesn't say it ran one
 		}
+		run.WriteErrors, run.Unrecoverable = scrubFindings(run, st)
 		_ = p.k.SetSyncSpeedMax(name, "system")
 		p.saveScrubsLocked()
 	}
 	sc.State, sc.Status, sc.Repair, sc.StartOffsetBlocks = run.Outcome, run.Status, run.Repair, run.Start
+	sc.WriteErrors, sc.UnrecoverableBlocks = run.WriteErrors, run.Unrecoverable
 	sc.TotalBlocks = p.sizeOf(st.Kernel) / 512
 	if st.Level == "raid1" {
 		sc.TotalBlocks = p.componentSectors(st.Kernel, sc.TotalBlocks)

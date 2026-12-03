@@ -104,6 +104,14 @@ type scrubRun struct {
 	// doesn't change it: dataplane.ScrubCompleted or ScrubStopped, with Status saying why.
 	Outcome string `json:"outcome,omitempty"`
 	Status  int32  `json:"status,omitempty"`
+	// What md's bad-block logs held when it started: sectors per slot, and the sectors no copy
+	// could supply. Growth while it runs is what it couldn't repair (scrubFindings). nil for a
+	// scrub started before velod kept them: nothing is reported for it.
+	BadAtStart  map[int]uint64 `json:"bad_at_start,omitempty"`
+	LostAtStart uint64         `json:"lost_at_start,omitempty"`
+	// The findings, kept when it ends.
+	WriteErrors   uint64 `json:"write_errors,omitempty"`
+	Unrecoverable uint64 `json:"unrecoverable,omitempty"`
 }
 
 var _ dataplane.Plane = (*Plane)(nil)

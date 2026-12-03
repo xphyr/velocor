@@ -154,14 +154,17 @@ const (
 
 // ScrubCounts are what a scrub found, in blocks of the members' data area.
 type ScrubCounts struct {
-	// RepairedBlocks were unreadable on a member and rewritten from a good copy.
+	// RepairedBlocks were unreadable on a member and rewritten from a good copy. md doesn't
+	// count these apart: they are among its MismatchedBlocks, rewritten in a check too.
 	RepairedBlocks uint64 `json:"repaired_blocks"`
-	// MismatchedBlocks differed between members; MismatchRepairedBlocks were rewritten.
+	// MismatchedBlocks differed between members (or were unreadable on one, on md);
+	// MismatchRepairedBlocks were rewritten.
 	MismatchedBlocks       uint64 `json:"mismatched_blocks"`
 	MismatchRepairedBlocks uint64 `json:"mismatch_repaired_blocks"`
 	// UnrecoverableBlocks could be read from no member: data there is lost.
 	UnrecoverableBlocks uint64 `json:"unrecoverable_blocks"`
-	// WriteErrors are failed repair writes (the member was failed out of the RAID).
+	// WriteErrors are blocks a repair write failed on: md recorded them as bad on the member
+	// (or failed it out of the RAID if its bad-block log was full).
 	WriteErrors uint64 `json:"write_errors"`
 }
 

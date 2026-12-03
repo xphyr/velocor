@@ -441,9 +441,9 @@ func (s *Server) scrubMetrics(m *metricSet, pools []*store.Pool, now time.Time) 
 		hLast     = "When a scrub last covered the whole pool."
 		hOverdue  = "Whether a pool's scheduled scrub hasn't completed for twice the scrub interval."
 		hRepaired = "Blocks the current or last scrub found unreadable on a member and rewrote from a good copy."
-		hMismatch = "Blocks the current or last scrub found differing between a pool's mirror copies."
+		hMismatch = "Blocks the current or last scrub found differing between a pool's mirror copies, or unreadable on one (md counts both, and rewrites unreadable ones even in a check)."
 		hLost     = "Blocks the current or last scrub could read from no member: data there is lost."
-		hWriteErr = "Repair writes of the current or last scrub that failed (the member was failed out)."
+		hWriteErr = "Blocks the current or last scrub couldn't rewrite on a member: md recorded them as bad there (another copy still serves them) or failed the member out."
 	)
 	st, err := s.store.GetSettings()
 	if err != nil {

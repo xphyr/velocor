@@ -138,7 +138,13 @@ How things are tested: [testing.md](testing.md).
   `TestScrubRepairsDifferingMirrorCopies`; lab: all pools scrubbed under checksummed writes,
   window pause and exact resume; a rate-limit overflow after ~7 GB found and fixed; host I/O cost
   at 200 MB/s about 16% ([performance.md](performance.md)). 170adab, 8311b3a (2026-11-20).
-  Open: emulated and real failing disks (TODO.md).
+  On md (2026-12-03, lab VM with QEMU `blkdebug`): a sector one member can't read is rewritten
+  from the other copy, in a check too, and counted as a mismatch; a sector that can't be written
+  either lands in the member's bad-block log, the member stays (pool DEGRADED, replace the disk).
+  Found: velod reported such a failed repair write as nothing (`write_errors` 0 on md); a scrub
+  now counts what md's bad-block logs gain while it runs (`TestScrubFindings`), checked on the
+  VM. Metric, alert and UI texts no longer say the member is failed out. Open: a real failing
+  drive (TODO.md).
 - **P2-6. No health endpoint.** `/healthz`, `/readyz` (no auth, no detail), quadlet health
   check. d9b5c6b (2026-11-19).
 - **P2-7. The CSI driver logged nothing per request.** One line per changing call. d9b5c6b.

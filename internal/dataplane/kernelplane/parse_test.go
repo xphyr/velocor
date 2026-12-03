@@ -148,3 +148,73 @@ func TestScrubOutcome(t *testing.T) {
 		t.Fatalf("a check velod didn't start, finished: %+v", sc)
 	}
 }
+
+// What a scrub couldn't repair, from md's bad-block logs (TODO P2-2, seen on the lab VM): a repair
+// write that fails leaves a bad block on the member, and the sectors the logs gained while the
+// scrub ran are reported as write errors (unrecoverable where no copy is left), kept when it ends.
+func TestScrubFindings(t *testing.T) {
+	sys := t.TempDir()
+	md := filepath.Join(sys, "block", "md127")
+	if err := os.MkdirAll(filepath.Join(md, "md"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for f, v := range map[string]string{"size": "2000000", "md/component_size": "500000", "md/sync_speed_max": ""} {
+		if err := os.WriteFile(filepath.Join(md, f), []byte(v), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	type bb = []kernel.SectorRange
+	status := func(action string, bad0, bad1 bb) *kernel.ArrayStatus {
+		return &kernel.ArrayStatus{Kernel: "md127", Level: "raid1", RaidDisks: 2, SyncAction: action, LastSyncAction: "repair",
+			SyncDone: 1000, SyncTotal: 1000000, Members: []kernel.MemberStatus{
+				{Device: "sdc", Slot: 0, State: []string{"in_sync"}, BadBlocks: bad0, Size: 1000000},
+				{Device: "sdd", Slot: 1, State: []string{"in_sync"}, BadBlocks: bad1, Size: 1000000},
+			}}
+	}
+	old := bb{{Start: 100, Sectors: 8}} // on slot 1 before the scrub
+	p := New(&kernel.Plane{SysRoot: sys, DevRoot: sys}, nil)
+	p.scrubs["a"] = &scrubRun{Repair: true, BadAtStart: badBySlot(status("idle", nil, old)), LostAtStart: 0}
+
+	if sc := p.scrubOf("a", status("repair", nil, old)); sc.WriteErrors != 0 || sc.UnrecoverableBlocks != 0 {
+		t.Fatalf("nothing new: %+v", sc)
+	}
+	grown := bb{{Start: 100, Sectors: 8}, {Start: 6272000, Sectors: 128}}
+	if sc := p.scrubOf("a", status("repair", nil, grown)); sc.WriteErrors != 128 || sc.UnrecoverableBlocks != 0 {
+		t.Fatalf("a failed repair write: %+v", sc)
+	}
+	// Bad on both copies: lost too.
+	both := bb{{Start: 6272000, Sectors: 16}}
+	if sc := p.scrubOf("a", status("idle", both, grown)); sc.State != dataplane.ScrubCompleted || sc.WriteErrors != 144 || sc.UnrecoverableBlocks != 16 {
+		t.Fatalf("completed: %+v", sc)
+	}
+	// Kept when it ended: a log cleared later doesn't change it.
+	if sc := p.scrubOf("a", status("idle", nil, nil)); sc.WriteErrors != 144 || sc.UnrecoverableBlocks != 16 {
+		t.Fatalf("after it ended: %+v", sc)
+	}
+
+	// A log that shrank, and a scrub started before velod kept the logs, report nothing.
+	p.scrubs["a"] = &scrubRun{BadAtStart: badBySlot(status("idle", nil, grown))}
+	if sc := p.scrubOf("a", status("check", nil, old)); sc.WriteErrors != 0 {
+		t.Fatalf("shrunk: %+v", sc)
+	}
+	p.scrubs["a"] = &scrubRun{}
+	if sc := p.scrubOf("a", status("check", both, grown)); sc.WriteErrors != 0 || sc.UnrecoverableBlocks != 0 {
+		t.Fatalf("no baseline: %+v", sc)
+	}
+
+	// The baseline survives a velod restart.
+	dir := t.TempDir()
+	p.StateDir = dir
+	p.mu.Lock()
+	p.scrubs["a"] = &scrubRun{BadAtStart: map[int]uint64{1: 8}, LostAtStart: 3}
+	p.saveScrubsLocked()
+	p.mu.Unlock()
+	q := New(nil, nil)
+	q.StateDir = dir
+	if err := q.LoadState(); err != nil {
+		t.Fatal(err)
+	}
+	if r := q.scrubs["a"]; r == nil || r.BadAtStart[1] != 8 || r.LostAtStart != 3 {
+		t.Fatalf("after reload: %+v", r)
+	}
+}

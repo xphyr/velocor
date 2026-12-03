@@ -710,9 +710,9 @@ function scrubFact(p, sv) {
   const t = (sc && sc.total) || {};
   const found = [
     t.repaired_blocks && `${t.repaired_blocks} unreadable block(s) rewritten from a good copy`,
-    t.mismatched_blocks && `${t.mismatched_blocks} differing block(s)${t.mismatch_repaired_blocks ? `, ${t.mismatch_repaired_blocks} made equal` : ", not changed (check only)"}`,
+    t.mismatched_blocks && `${t.mismatched_blocks} differing or unreadable block(s)${t.mismatch_repaired_blocks ? `, ${t.mismatch_repaired_blocks} made equal` : ": unreadable ones rewritten from a good copy, differing ones left as they are (check only)"}`,
     t.unrecoverable_blocks && `${t.unrecoverable_blocks} block(s) no copy could supply: data there is lost`,
-    t.write_errors && `${t.write_errors} repair write(s) failed; the disk was failed out`,
+    t.write_errors && `${t.write_errors} block(s) couldn't be rewritten on a disk and are recorded as bad there: replace it`,
   ].filter(Boolean);
   const tone = t.unrecoverable_blocks || t.write_errors ? "bad" : found.length ? "warn" : "ok";
   const running = sc && sc.state === "RUNNING";
