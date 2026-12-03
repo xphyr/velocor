@@ -38,6 +38,9 @@ type ACL struct {
 	HostNQNs []string
 	IQNs     []string
 	CIDRs    []string
+	// Auth maps an initiator (host NQN or IQN) that must authenticate to the group whose
+	// credentials it uses (OpenCredentials gives them). Initiators not in it get in by name.
+	Auth map[string]*store.InitiatorGroup
 }
 
 // ResolveACL expands initiator groups (and the hosts they reference) into a deduplicated ACL.
@@ -52,7 +55,9 @@ func ResolveACL(st store.Store, groupIDs []string) (ACL, error) {
 		if err != nil {
 			return ACL{}, err
 		}
-		acl.merge(g)
+		if err := acl.Merge(g); err != nil {
+			return ACL{}, err
+		}
 	}
 	return acl, nil
 }
@@ -80,10 +85,29 @@ func ResolveGroup(st store.Store, ig *store.InitiatorGroup) (ACL, error) {
 	for _, v := range ig.AllowedCIDRs {
 		addUnique(&acl.CIDRs, v)
 	}
+	if ig.NVMeAuth {
+		for _, v := range acl.HostNQNs {
+			acl.setAuth(v, ig)
+		}
+	}
+	if ig.CHAPUser != "" {
+		for _, v := range acl.IQNs {
+			acl.setAuth(v, ig)
+		}
+	}
 	return acl, nil
 }
 
-func (a *ACL) merge(b ACL) {
+func (a *ACL) setAuth(initiator string, g *store.InitiatorGroup) {
+	if a.Auth == nil {
+		a.Auth = map[string]*store.InitiatorGroup{}
+	}
+	a.Auth[initiator] = g
+}
+
+// Merge adds b's initiators to a. An initiator that two groups give credentials is refused: it
+// can only log in with one set.
+func (a *ACL) Merge(b ACL) error {
 	for _, v := range b.HostNQNs {
 		addUnique(&a.HostNQNs, v)
 	}
@@ -93,6 +117,14 @@ func (a *ACL) merge(b ACL) {
 	for _, v := range b.CIDRs {
 		addUnique(&a.CIDRs, v)
 	}
+	for ini, g := range b.Auth {
+		if cur, ok := a.Auth[ini]; ok && cur.ID != g.ID {
+			return fmt.Errorf("%w: %s gets credentials from initiator groups %s and %s; it can log in with one only",
+				store.ErrInvalidArgument, ini, cur.Name, g.Name)
+		}
+		a.setAuth(ini, g)
+	}
+	return nil
 }
 
 func addUnique(list *[]string, v string) {

@@ -10,6 +10,8 @@ import (
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	"google.golang.org/grpc"
+
+	"github.com/velocor/velocor/internal/chap"
 )
 
 const DefaultDriverName = "csi.velocor.io"
@@ -36,6 +38,9 @@ type DriverConfig struct {
 	// SnapshotMetadata serves and advertises the CSI SnapshotMetadata service (changed-block
 	// tracking, KEP-3314) in the controller. It needs the external-snapshot-metadata sidecar.
 	SnapshotMetadata bool
+	// Credentials, if set, are what nodes authenticate with (credentials.go): the controller
+	// gives them to the nodes' initiator groups, the node plugin logs in with them.
+	Credentials chap.Credentials
 }
 
 // Driver hosts the CSI Identity, Controller, GroupController and Node gRPC services, and the
@@ -58,7 +63,9 @@ func NewDriver(cfg DriverConfig) (*Driver, error) {
 		cfg.Mode = ModeAll
 	}
 	if cfg.Mounter == nil {
-		cfg.Mounter = NewLinuxMounter()
+		m := NewLinuxMounter()
+		m.Auth = cfg.Credentials
+		cfg.Mounter = m
 	}
 
 	srv := grpc.NewServer(grpc.UnaryInterceptor(logCalls))
@@ -74,12 +81,14 @@ func NewDriver(cfg DriverConfig) (*Driver, error) {
 	case ModeAll:
 		cs := NewControllerServer(cfg.Client, cfg.NodeID)
 		cs.SetDefaultPortals(cfg.DefaultPortals)
+		cs.SetCredentials(cfg.Credentials)
 		csi.RegisterControllerServer(srv, cs)
 		csi.RegisterGroupControllerServer(srv, NewGroupControllerServer(cfg.Client))
 		csi.RegisterNodeServer(srv, NewNodeServer(cfg.NodeID, cfg.Mounter))
 	case ModeController:
 		cs := NewControllerServer(cfg.Client)
 		cs.SetDefaultPortals(cfg.DefaultPortals)
+		cs.SetCredentials(cfg.Credentials)
 		csi.RegisterControllerServer(srv, cs)
 		csi.RegisterGroupControllerServer(srv, NewGroupControllerServer(cfg.Client))
 	case ModeNode:

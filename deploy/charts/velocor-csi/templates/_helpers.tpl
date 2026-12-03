@@ -31,6 +31,18 @@ CSI image reference
 {{/*
 Secret name for Velocor API credentials
 */}}
+{{- define "velocor-csi.chapSecretName" -}}
+{{- .Values.chap.existingSecret | default .Values.chap.secretName -}}
+{{- end }}
+
+{{/*
+What the CHAP Secret holds, as far as the chart decides it (its random secrets are made once and
+never change), so that the pods restart when it changes.
+*/}}
+{{- define "velocor-csi.chapChecksum" -}}
+{{- toJson .Values.chap | sha256sum -}}
+{{- end }}
+
 {{- define "velocor-csi.secretName" -}}
 {{- if .Values.auth.existingSecret -}}
 {{- .Values.auth.existingSecret -}}

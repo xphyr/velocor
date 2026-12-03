@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/velocor/velocor/internal/chap"
 	"github.com/velocor/velocor/internal/dataplane"
 	"github.com/velocor/velocor/internal/kernel"
 	"github.com/velocor/velocor/internal/store"
@@ -57,7 +58,11 @@ func (p *Plane) ApplyExport(ctx context.Context, exp *store.Export, vol *store.V
 			}
 			ports = append(ports, id)
 		}
-		err = p.k.EnsureNVMeExport(kernelNVMeExport(exp, vol, device, acl, ports))
+		e := kernelNVMeExport(exp, vol, device, acl, ports)
+		if e.HostKeys, err = p.nvmeKeys(acl); err != nil {
+			return err
+		}
+		err = p.k.EnsureNVMeExport(e)
 	default:
 		if !exp.AllowAnyHost && len(acl.IQNs) == 0 {
 			return fmt.Errorf("%w: the kernel iSCSI target allows initiators by IQN only, and export %s has none (only addresses)",
@@ -67,12 +72,67 @@ func (p *Plane) ApplyExport(ctx context.Context, exp *store.Export, vol *store.V
 		for _, pt := range present {
 			nps = append(nps, net.JoinHostPort(pt.IPAddress, strconv.FormatUint(uint64(pt.Port), 10)))
 		}
-		err = p.k.EnsureISCSIExport(kernelISCSIExport(exp, vol, device, acl, nps))
+		e := kernelISCSIExport(exp, vol, device, acl, nps)
+		if e.CHAP, err = p.iscsiCHAP(acl); err != nil {
+			return err
+		}
+		err = p.k.EnsureISCSIExport(e)
 	}
 	if err != nil {
 		return err
 	}
 	return errors.Join(missing...)
+}
+
+// credentials opens the credentials of the ACL's initiators that must authenticate, by
+// initiator, opening each group's once.
+func (p *Plane) credentials(acl dataplane.ACL, initiators []string) (map[string]chap.Credentials, error) {
+	byGroup := map[string]chap.Credentials{}
+	out := map[string]chap.Credentials{}
+	for _, ini := range initiators {
+		g, ok := acl.Auth[ini]
+		if !ok {
+			continue
+		}
+		c, ok := byGroup[g.ID]
+		if !ok {
+			var err error
+			if c, err = dataplane.OpenCredentials(p.Secrets, g); err != nil {
+				return nil, err
+			}
+			byGroup[g.ID] = c
+		}
+		out[ini] = c
+	}
+	return out, nil
+}
+
+func (p *Plane) nvmeKeys(acl dataplane.ACL) (map[string]kernel.NVMeHostKeys, error) {
+	creds, err := p.credentials(acl, acl.HostNQNs)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]kernel.NVMeHostKeys{}
+	for h, c := range creds {
+		if c.NVMeKey != "" {
+			out[h] = kernel.NVMeHostKeys{Key: c.NVMeKey, CtrlKey: c.NVMeCtrlKey}
+		}
+	}
+	return out, nil
+}
+
+func (p *Plane) iscsiCHAP(acl dataplane.ACL) (map[string]kernel.ISCSICHAP, error) {
+	creds, err := p.credentials(acl, acl.IQNs)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]kernel.ISCSICHAP{}
+	for ini, c := range creds {
+		if c.User != "" {
+			out[ini] = kernel.ISCSICHAP{User: c.User, Secret: c.Secret, MutualUser: c.MutualUser, MutualSecret: c.MutualSecret}
+		}
+	}
+	return out, nil
 }
 
 // nvmePort returns the listener on addr:port, creating it (with the next free ID) if needed.

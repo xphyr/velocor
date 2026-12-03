@@ -267,9 +267,9 @@ func waitFor(t *testing.T, what string, timeout time.Duration, cond func() bool)
 // ---- initiators --------------------------------------------------------------------------------
 
 // nvmeConnect connects to an export as hostNQN (or another host) and returns the namespace device.
-func (e *env) nvmeConnect(nqn, host string) (string, error) {
-	_, err := e.p.Run.Run(e.ctx, "nvme", "connect", "-t", "tcp", "-a", "127.0.0.1", "-s", strconv.Itoa(nvmePort),
-		"-n", nqn, "--hostnqn", host, "--hostid", "8b0b9c58-7d2a-4f3e-9c1d-"+fmt.Sprintf("%012d", rand.IntN(1e12)))
+func (e *env) nvmeConnect(nqn, host string, extra ...string) (string, error) {
+	_, err := e.p.Run.Run(e.ctx, "nvme", append([]string{"connect", "-t", "tcp", "-a", "127.0.0.1", "-s", strconv.Itoa(nvmePort),
+		"-n", nqn, "--hostnqn", host, "--hostid", "8b0b9c58-7d2a-4f3e-9c1d-" + fmt.Sprintf("%012d", rand.IntN(1e12))}, extra...)...)
 	if err != nil {
 		return "", err
 	}
@@ -296,7 +296,7 @@ func (e *env) nvmeConnect(nqn, host string) (string, error) {
 }
 
 // iscsiLogin logs in to an export as initiator and returns the LUN's device.
-func (e *env) iscsiLogin(iqn, initiator string) (string, error) {
+func (e *env) iscsiLogin(iqn, initiator string, settings ...[2]string) (string, error) {
 	e.run("systemctl", "start", "iscsid")
 	iface := fmt.Sprintf("%s-%d", e.id, rand.IntN(1000))
 	e.run("iscsiadm", "-m", "iface", "-I", iface, "-o", "new")
@@ -307,7 +307,7 @@ func (e *env) iscsiLogin(iqn, initiator string) (string, error) {
 		_, _ = e.p.Run.Run(e.ctx, "iscsiadm", "-m", "node", "-T", iqn, "-p", iscsiPt, "-I", iface, "-u")
 		_, _ = e.p.Run.Run(e.ctx, "iscsiadm", "-m", "node", "-T", iqn, "-p", iscsiPt, "-I", iface, "-o", "delete")
 	})
-	for _, kv := range [][2]string{{"node.conn[0].timeo.login_timeout", "10"}, {"node.session.initial_login_retry_max", "1"}} {
+	for _, kv := range append([][2]string{{"node.conn[0].timeo.login_timeout", "10"}, {"node.session.initial_login_retry_max", "1"}}, settings...) {
 		e.run("iscsiadm", "-m", "node", "-T", iqn, "-p", iscsiPt, "-I", iface, "-o", "update", "-n", kv[0], "-v", kv[1])
 	}
 	if _, err := e.p.Run.Run(e.ctx, "iscsiadm", "-m", "node", "-T", iqn, "-p", iscsiPt, "-I", iface, "-l"); err != nil {
@@ -382,6 +382,103 @@ func TestExportsNVMeAndISCSI(t *testing.T) {
 	fill(t, idev, 8*mib, 2)
 	verify(t, dev, 8*mib, 2)
 	verify(t, ndev, 8*mib, 2)
+}
+
+// Authentication is per initiator and optional: a host with keys must pass DH-HMAC-CHAP
+// (bidirectional with a controller key), an initiator with CHAP credentials must pass CHAP
+// (mutual here), and one without logs in by name beside it. Taking the credentials away lets
+// the host in by name again: nvmet and LIO each clear them their own way.
+func TestExportAuthentication(t *testing.T) {
+	e := newEnv(t)
+	pl := e.newPool(e.loop(1<<30), e.loop(1<<30))
+	const size = 16 * mib
+	dev := pl.volume("auth"+e.id, size) // wrapper names are global: one of its own
+	fill(t, dev, size, 3)
+
+	// `nvme gen-dhchap-key` output: the host's key and the controller's.
+	const hostKey = "DHHC-1:00:AjWCKJ6y/KNoAHgUo80I+QifPQ+r9p13MXA8LUuO5DWxNp4t:"
+	const ctrlKey = "DHHC-1:01:k89XYsT8iEf+Ew/F3qJoNFVjS8bHaKJSyWj5K2FghOXbBISh:"
+	const wrongKey = "DHHC-1:00:HNTAuvoaKCbuuuHJenUF70Se8RkVOnf/hQEPr4i2Ik72BUeD:"
+	nqn := "nqn.2026-11.io.velocor.test:auth-" + e.id
+	if err := e.p.EnsureNVMePort(NVMePort{ID: 9, Address: "127.0.0.1", Port: nvmePort}); err != nil {
+		t.Fatal(err)
+	}
+	exp := NVMeExport{NQN: nqn, Serial: e.id, Device: dev, Hosts: []string{hostNQN}, Ports: []int{9},
+		HostKeys: map[string]NVMeHostKeys{hostNQN: {Key: hostKey, CtrlKey: ctrlKey}}}
+	t.Cleanup(func() { _ = e.p.RemoveNVMeExport(nqn); _ = e.p.RemoveNVMePort(9) }) // also after a failed ensure
+	if err := e.p.EnsureNVMeExport(exp); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.p.EnsureNVMeExport(exp); err != nil {
+		t.Fatalf("second ensure: %v", err)
+	}
+	if _, err := e.nvmeConnect(nqn, hostNQN); err == nil {
+		t.Fatal("a host without its key connected")
+	}
+	if _, err := e.nvmeConnect(nqn, hostNQN, "--dhchap-secret", wrongKey); err == nil {
+		t.Fatal("a host with the wrong key connected")
+	}
+	ndev, err := e.nvmeConnect(nqn, hostNQN, "--dhchap-secret", hostKey, "--dhchap-ctrl-secret", ctrlKey)
+	if err != nil {
+		t.Fatalf("with its keys: %v", err)
+	}
+	verify(t, ndev, size, 3)
+	e.run("nvme", "disconnect", "-n", nqn)
+	exp.HostKeys = nil
+	if err := e.p.EnsureNVMeExport(exp); err != nil {
+		t.Fatal(err)
+	}
+	if k := readAttr(e.p.configfs("nvmet", "hosts", hostNQN, "dhchap_key")); k != "" {
+		t.Fatalf("key not cleared: %q", k)
+	}
+	if _, err := e.nvmeConnect(nqn, hostNQN); err != nil {
+		t.Fatalf("without keys again, by name: %v", err)
+	}
+	e.run("nvme", "disconnect", "-n", nqn)
+
+	iqn := "iqn.2026-11.io.velocor.test:auth-" + e.id
+	const chapIni, plainIni = "iqn.2026-11.io.velocor.test:chap1", "iqn.2026-11.io.velocor.test:plain1"
+	creds := ISCSICHAP{User: "chapuser", Secret: "chap-secret-1234", MutualUser: "target", MutualSecret: "target-secret-5678"}
+	iexp := ISCSIExport{IQN: iqn, Backstore: e.id, Serial: e.id, Device: dev, Portals: []string{iscsiPt},
+		Initiators: []string{chapIni, plainIni}, CHAP: map[string]ISCSICHAP{chapIni: creds}}
+	t.Cleanup(func() {
+		if err := e.p.RemoveISCSIExport(iqn, e.id); err != nil {
+			t.Errorf("remove iSCSI export: %v", err)
+		}
+	})
+	if err := e.p.EnsureISCSIExport(iexp); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.p.EnsureISCSIExport(iexp); err != nil {
+		t.Fatalf("second ensure: %v", err)
+	}
+	chapSettings := func(secret string) [][2]string {
+		return [][2]string{{"node.session.auth.authmethod", "CHAP"}, {"node.session.auth.username", creds.User},
+			{"node.session.auth.password", secret}, {"node.session.auth.username_in", creds.MutualUser},
+			{"node.session.auth.password_in", creds.MutualSecret}}
+	}
+	if _, err := e.iscsiLogin(iqn, chapIni); err == nil {
+		t.Fatal("an initiator without its CHAP secret logged in")
+	}
+	if _, err := e.iscsiLogin(iqn, chapIni, chapSettings("wrong-secret-0000")...); err == nil {
+		t.Fatal("an initiator with the wrong CHAP secret logged in")
+	}
+	if _, err := e.iscsiLogin(iqn, plainIni); err != nil {
+		t.Fatalf("an initiator without credentials, beside one with: %v", err)
+	}
+	idev, err := e.iscsiLogin(iqn, chapIni, chapSettings(creds.Secret)...)
+	if err != nil {
+		t.Fatalf("with CHAP: %v", err)
+	}
+	verify(t, idev, size, 3)
+
+	iexp.CHAP = nil
+	if err := e.p.EnsureISCSIExport(iexp); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.iscsiLogin(iqn, chapIni); err != nil {
+		t.Fatalf("CHAP taken away, by name: %v", err)
+	}
 }
 
 // After a reboot (exports, wrappers, volume group and array all gone from the kernel), the

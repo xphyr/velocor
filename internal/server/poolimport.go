@@ -626,7 +626,8 @@ func (s *Server) importAccess(plan *meta.Manifest, vols []*store.Volume, res *Im
 	}
 	needsSecret := map[string]bool{}
 	for _, g := range plan.InitiatorGroup {
-		needsSecret[g.ID] = g.CHAPUser != "" || g.MutualCHAPUser != ""
+		g.StripSecrets() // a copy holds none; if one did, it was sealed with another appliance's key
+		needsSecret[g.ID] = g.MissingSecrets()
 		if _, err := s.store.GetInitiatorGroup(g.ID); err == nil {
 			continue
 		}
@@ -660,7 +661,7 @@ func (s *Server) importAccess(plan *meta.Manifest, vols []*store.Volume, res *Im
 		}
 		for _, gid := range e.InitiatorGroupIDs {
 			if needsSecret[gid] {
-				why = append(why, "initiator group "+gid+" uses CHAP; set its secrets again, then enable the export")
+				why = append(why, "initiator group "+gid+" uses authentication; set its secrets again, then enable the export")
 			}
 		}
 		e.HealthStatus, e.StatusMessage = store.HealthStatusReconciling, ""

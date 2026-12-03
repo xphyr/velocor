@@ -381,6 +381,42 @@ veloctl volume usage <volume-id>
 
 Exports with no initiator groups are refused unless `--allow-any-host` is given explicitly, which lets anyone who can reach the portal connect.
 
+#### Host authentication (optional)
+
+By default an initiator group lets its hosts in by name: their NVMe host NQN or iSCSI initiator
+IQN. A host chooses its own name, so one that copies an allowed name gets in too. Where that
+matters, give the group credentials; its hosts must then authenticate as well:
+
+- **iSCSI:** CHAP. With mutual CHAP the appliance proves itself to the initiators too.
+- **NVMe/TCP:** in-band authentication (DH-HMAC-CHAP), with a key of the form `DHHC-1:...`
+  (make one with `nvme gen-dhchap-key`). A second key makes it bidirectional.
+
+```bash
+# Secrets are read from files ("-" for standard input), never from arguments
+veloctl initiator-group update <initiator-group-id> --chap-user app --chap-secret-file chap.txt
+veloctl initiator-group update <initiator-group-id> --nvme-key-file host.key [--nvme-ctrl-key-file appliance.key]
+veloctl initiator-group update <initiator-group-id> --no-chap --no-nvme-auth   # by name again
+```
+
+The same settings are on the **Hosts** screen of the web UI. On the hosts:
+
+```bash
+# iSCSI (open-iscsi), before logging in
+iscsiadm -m node -T <target-iqn> -p <portal> -o update -n node.session.auth.authmethod -v CHAP
+iscsiadm -m node -T <target-iqn> -p <portal> -o update -n node.session.auth.username -v app
+iscsiadm -m node -T <target-iqn> -p <portal> -o update -n node.session.auth.password -v <secret>
+# NVMe/TCP
+nvme connect -t tcp -a <portal-ip> -s 4420 -n <subsystem-nqn> --dhchap-secret <host key> [--dhchap-ctrl-secret <appliance key>]
+```
+
+Authentication is per initiator: a group with credentials and one without can share an export.
+Secrets are stored encrypted with a key kept beside the appliance's database (not in it), so
+configuration backups and pool metadata copies hold none in usable form. The API and UI only
+show whether one is set. After a restore on another appliance or a pool import, set them again;
+until then the exports that need them aren't served. NVMe keys belong to a host, so a host with
+keys can be in one initiator group only. New settings apply from each host's next login: connected
+hosts stay connected, but need the new settings before they reconnect.
+
 #### Deleting volumes
 
 A deleted volume isn't destroyed at once. It disappears from the API, the UI and Kubernetes, and
@@ -553,6 +589,21 @@ its values change; after changing a secret of your own (`auth.existingSecret`), 
 ```bash
 kubectl -n velocor-csi rollout restart deployment/velocor-csi-controller
 ```
+
+#### Node authentication (optional)
+
+Off by default: nodes get in by their initiator names. With `--set chap.enabled=true`, every node
+logs in with one cluster-wide CHAP user and secret (CHAP over iSCSI, DH-HMAC-CHAP over NVMe/TCP
+with keys derived from the same secret), and the appliance refuses hosts without it. The chart
+makes the Secret (`velocor-csi-chap`, random secrets, kept across upgrades and on uninstall), or
+give your own with `chap.existingSecret` (keys `VELOCOR_CHAP_USER`, `VELOCOR_CHAP_SECRET`, and for
+mutual authentication `VELOCOR_CHAP_MUTUAL_USER`, `VELOCOR_CHAP_MUTUAL_SECRET`; restart the pods
+after changing it). `chap.mutual=true` makes the appliance prove itself to the nodes too.
+
+A node takes new settings (turned on or off, a new secret) only while no Velocor volume is
+attached to it: an attached one would be cut off when it next reconnected. Until the node is
+drained, attaching another volume there fails with an event saying so. Turning it on is easiest
+before the first volume is attached; on a cluster in use, drain the nodes one at a time.
 
 Optionally, install the `VolumeSnapshotClass` and `VolumeGroupSnapshotClass`:
 

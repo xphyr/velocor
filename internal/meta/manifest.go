@@ -165,9 +165,9 @@ func Build(st store.Store, poolID, nodeID, version string) (*Manifest, error) {
 	if igs, err := st.ListInitiatorGroups(); err == nil {
 		for _, g := range igs {
 			if igIDs[g.ID] {
-				// CHAP secrets stay off the pool (no secrets in pool copies); an import asks
-				// for them again.
-				g.CHAPSecretEncrypted, g.MutualCHAPSecretEncrypted = nil, nil
+				// Secrets stay off the pool (no secrets in pool copies); an import asks for
+				// them again.
+				g.StripSecrets()
 				m.InitiatorGroup = append(m.InitiatorGroup, *g)
 				for _, h := range g.HostIDs {
 					hostIDs[h] = true

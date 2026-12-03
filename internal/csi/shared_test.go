@@ -11,6 +11,7 @@ import (
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	"github.com/velocor/velocor/internal/auth"
 	"github.com/velocor/velocor/internal/dataplane/planetest"
+	"github.com/velocor/velocor/internal/secrets"
 	"github.com/velocor/velocor/internal/server"
 	"github.com/velocor/velocor/internal/store"
 	"google.golang.org/grpc/codes"
@@ -36,7 +37,11 @@ func sharedHarness(t *testing.T) (*ControllerServer, *planetest.Fake) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ts := httptest.NewServer(server.New(st, fake, nil, authMgr, nil, nil).Handler())
+	box, err := secrets.New(make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(server.New(st, fake, nil, authMgr, nil, nil, server.WithSecrets(box)).Handler())
 	t.Cleanup(ts.Close)
 	return NewControllerServer(NewHTTPClient(ts.URL, pat, true)), fake
 }

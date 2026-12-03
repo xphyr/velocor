@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/velocor/velocor/internal/chap"
 )
 
 // fakeISCSIAdmConfig installs an iscsiadm that keeps the iface in a file and notes, in
@@ -108,7 +110,7 @@ func TestISCSIDiscoveryConcurrentStages(t *testing.T) {
 	errs := make([]error, 8)
 	for i := range errs {
 		portal := []string{"172.16.20.115:3260", "172.16.15.112:3260"}[i%2]
-		wg.Go(func() { errs[i] = iscsiLogin(context.Background(), portal, fmt.Sprintf("iqn.t:vol-%d", i), "velocor-x") })
+		wg.Go(func() { errs[i] = iscsiLogin(context.Background(), portal, fmt.Sprintf("iqn.t:vol-%d", i), "velocor-x", chap.Credentials{}) })
 	}
 	wg.Wait()
 	for i, err := range errs {

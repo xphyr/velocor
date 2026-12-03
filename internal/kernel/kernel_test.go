@@ -547,3 +547,92 @@ func TestWrapperCurrent(t *testing.T) {
 		t.Fatal("another device under it, or no wrapper")
 	}
 }
+
+// Credentials land on the objects the targets check: an nvmet host's DH-HMAC-CHAP keys, a LIO
+// ACL's CHAP credentials and its authentication attribute. Removing them clears them the way
+// each target takes it (an empty string for nvmet, "NULL" for LIO), and an initiator without
+// credentials logs in by name (authentication 0).
+func TestTargetCredentials(t *testing.T) {
+	root := t.TempDir()
+	cfg := filepath.Join(root, "kernel", "config")
+	p := &Plane{SysRoot: root}
+	const host, other = "nqn.2014-08.org.nvmexpress:uuid:11111111-2222-3333-4444-555555555555", "nqn.2024-01.x:other"
+	// configfs makes a host's attribute files with the host; the test does it by hand.
+	for _, h := range []string{host, other} {
+		for _, f := range []string{"dhchap_key", "dhchap_ctrl_key"} {
+			if err := os.MkdirAll(filepath.Join(cfg, "nvmet", "hosts", h), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(cfg, "nvmet", "hosts", h, f), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// configfs makes an object's own directories with it; here they're made up front.
+	for _, d := range []string{
+		"nvmet/ports", "nvmet/subsystems/nqn.2024-01.x:vol/allowed_hosts", "nvmet/subsystems/nqn.2024-01.x:vol/namespaces",
+		"nvmet/subsystems/nqn.2024-01.x:vol2/allowed_hosts", "nvmet/subsystems/nqn.2024-01.x:vol2/namespaces",
+		"target/iscsi/iqn.2024-01.x:tgt/tpgt_1/attrib", "target/iscsi/iqn.2024-01.x:tgt/tpgt_1/np", "target/iscsi/iqn.2024-01.x:tgt/tpgt_1/lun",
+		"target/iscsi/iqn.2024-01.x:tgt/tpgt_1/acls/iqn.2024-01.x:chap/auth", "target/iscsi/iqn.2024-01.x:tgt/tpgt_1/acls/iqn.2024-01.x:chap/attrib",
+		"target/iscsi/iqn.2024-01.x:tgt/tpgt_1/acls/iqn.2024-01.x:plain/auth", "target/iscsi/iqn.2024-01.x:tgt/tpgt_1/acls/iqn.2024-01.x:plain/attrib",
+		"target/core/iblock_0/vol-1/attrib",
+	} {
+		if err := os.MkdirAll(filepath.Join(cfg, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(parts ...string) string { return readAttr(filepath.Join(append([]string{cfg}, parts...)...)) }
+
+	e := NVMeExport{NQN: "nqn.2024-01.x:vol", Hosts: []string{host, other},
+		HostKeys: map[string]NVMeHostKeys{host: {Key: "DHHC-1:00:aaaa:", CtrlKey: "DHHC-1:00:bbbb:"}}}
+	if err := p.EnsureNVMeExport(e); err != nil {
+		t.Fatal(err)
+	}
+	if k, c := read("nvmet", "hosts", host, "dhchap_key"), read("nvmet", "hosts", host, "dhchap_ctrl_key"); k != "DHHC-1:00:aaaa:" || c != "DHHC-1:00:bbbb:" {
+		t.Fatalf("host keys: %q %q", k, c)
+	}
+	if k := read("nvmet", "hosts", other, "dhchap_key"); k != "" {
+		t.Fatalf("a host without keys got %q", k)
+	}
+	e.HostKeys = nil
+	if err := p.EnsureNVMeExport(e); err != nil {
+		t.Fatal(err)
+	}
+	if k := read("nvmet", "hosts", host, "dhchap_key"); k != "\x00" {
+		t.Fatalf("cleared key wrote %q, want the empty string nvmet clears with", k)
+	}
+
+	// A kernel without in-band authentication: no key files. Keys are refused, none is fine.
+	const bare = "nqn.2024-01.x:bare"
+	if err := p.EnsureNVMeExport(NVMeExport{NQN: "nqn.2024-01.x:vol2", Hosts: []string{bare}}); err != nil {
+		t.Fatalf("no keys on a kernel without authentication: %v", err)
+	}
+	err := p.EnsureNVMeExport(NVMeExport{NQN: "nqn.2024-01.x:vol2", Hosts: []string{bare}, HostKeys: map[string]NVMeHostKeys{bare: {Key: "DHHC-1:00:aaaa:"}}})
+	if err == nil || !strings.Contains(err.Error(), "can't authenticate") {
+		t.Fatalf("keys on a kernel without authentication: %v", err)
+	}
+
+	const chapIni, plainIni = "iqn.2024-01.x:chap", "iqn.2024-01.x:plain"
+	ie := ISCSIExport{IQN: "iqn.2024-01.x:tgt", Backstore: "vol-1", Device: "/dev/x", Initiators: []string{chapIni, plainIni},
+		CHAP: map[string]ISCSICHAP{chapIni: {User: "u", Secret: "secret-123456", MutualUser: "t", MutualSecret: "target-123456"}}}
+	if err := p.EnsureISCSIExport(ie); err != nil {
+		t.Fatal(err)
+	}
+	acl := func(ini string, parts ...string) string {
+		return read(append([]string{"target", "iscsi", ie.IQN, "tpgt_1", "acls", ini}, parts...)...)
+	}
+	if acl(chapIni, "attrib", "authentication") != "1" || acl(chapIni, "auth", "userid") != "u" || acl(chapIni, "auth", "password") != "secret-123456" ||
+		acl(chapIni, "auth", "userid_mutual") != "t" || acl(chapIni, "auth", "password_mutual") != "target-123456" {
+		t.Fatal("CHAP initiator's ACL not set up")
+	}
+	if acl(plainIni, "attrib", "authentication") != "0" || acl(plainIni, "auth", "userid") != "" {
+		t.Fatal("an initiator without credentials must log in by name")
+	}
+	ie.CHAP = nil
+	if err := p.EnsureISCSIExport(ie); err != nil {
+		t.Fatal(err)
+	}
+	if acl(chapIni, "attrib", "authentication") != "0" || acl(chapIni, "auth", "userid") != "NULL" || acl(chapIni, "auth", "password") != "NULL" {
+		t.Fatal("CHAP not turned off")
+	}
+}

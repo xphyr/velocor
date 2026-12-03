@@ -12,6 +12,11 @@ spec:
       app: velocor-csi-node
   template:
     metadata:
+      {{- if .Values.chap.enabled }}
+      annotations:
+        # The CHAP settings are environment variables, read only at start.
+        checksum/chap: {{ include "velocor-csi.chapChecksum" . }}
+      {{- end }}
       labels:
         app: velocor-csi-node
         {{- include "velocor-csi.labels" . | nindent 8 }}
@@ -49,6 +54,11 @@ spec:
             - --mode=node
             - --endpoint=unix:///csi/csi.sock
             - --driver-name={{ .Values.driverName }}
+          {{- if .Values.chap.enabled }}
+          envFrom:
+            - secretRef:
+                name: {{ include "velocor-csi.chapSecretName" . }}
+          {{- end }}
           env:
             - name: NODE_NAME
               valueFrom:

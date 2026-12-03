@@ -27,6 +27,25 @@ auth:
   # (NAT'd labs). Use portals / defaultPortals instead.
   portalOverride: ""
 
+# Host authentication: optional, and off by default (nodes then get in by their initiator
+# names, as without it). On, every node logs in with one cluster-wide CHAP user and secret:
+# CHAP for iSCSI, DH-HMAC-CHAP for NVMe/TCP (keys derived from the same secret). The appliance
+# then refuses hosts without the secret, even one that copies a node's NQN or IQN.
+# A node takes new settings (on, off, a new secret) only while no Velocor volume is attached to
+# it; until it's drained, attaching more there fails with a message saying so.
+chap:
+  enabled: false
+  # A Secret with VELOCOR_CHAP_USER and VELOCOR_CHAP_SECRET (12 to 255 characters), and for
+  # mutual authentication VELOCOR_CHAP_MUTUAL_USER and VELOCOR_CHAP_MUTUAL_SECRET. Empty: the
+  # chart makes one with random secrets, kept across upgrades and on uninstall.
+  existingSecret: ""
+  secretName: velocor-csi-chap
+  user: velocor-csi
+  # Mutual: the appliance proves itself to the nodes too (mutual CHAP, bidirectional
+  # DH-HMAC-CHAP). Only for the Secret the chart makes.
+  mutual: false
+  mutualUser: velocor-appliance
+
 # Velocor portals (names or IDs, comma-separated; either protocol) that volumes of classes
 # without their own "portals" are exported on. Nodes connect to every one (NVMe/TCP native
 # multipath; iSCSI uses the first that answers). If neither is set and the appliance has more

@@ -1389,12 +1389,53 @@ function deleteHostDialog(h) {
 }
 
 function groupFields(hostList, g = {}) {
+  const hasCHAP = !!g.chap_user, hasNVMe = !!g.nvme_auth;
   return [
     { name: "hosts", kind: "checks", label: "Hosts", value: g.host_ids || [], options: hostList.map((h) => ({ value: h.id, label: h.name })), empty: "No hosts yet." },
     { name: "nqns", kind: "lines", label: "Other NVMe host NQNs", value: g.host_nqns, placeholder: "One per line" },
     { name: "iqns", kind: "lines", label: "Other iSCSI initiator IQNs", value: g.initiator_iqns, placeholder: "One per line" },
     { name: "cidrs", kind: "lines", label: "iSCSI source networks", value: g.allowed_cidrs, placeholder: "10.0.0.0/24, one per line", hint: "iSCSI only. NVMe-oF access is by host NQN." },
+    // Authentication is optional: without it, the group's initiators get in by name.
+    { name: "iscsiAuth", kind: "radio", label: "iSCSI authentication", value: hasCHAP ? "keep" : "none", options: [
+      ...(hasCHAP ? [{ value: "keep", label: `Keep CHAP as it is (user ${g.chap_user}${g.mutual_chap_user ? ", mutual" : ""})` }] : []),
+      { value: "none", label: "None: initiators log in by name" },
+      { value: "chap", label: "CHAP: initiators must give a secret" },
+      { value: "mutual", label: "Mutual CHAP: the appliance proves itself too" },
+    ] },
+    { name: "chapUser", label: "CHAP user", when: (v) => v.iscsiAuth === "chap" || v.iscsiAuth === "mutual", value: g.chap_user },
+    { name: "chapSecret", label: "CHAP secret", secret: true, when: (v) => v.iscsiAuth === "chap" || v.iscsiAuth === "mutual", hint: "12 to 255 characters. Set the same user and secret on the initiators." },
+    { name: "mutualUser", label: "Appliance's CHAP user", when: (v) => v.iscsiAuth === "mutual", value: g.mutual_chap_user },
+    { name: "mutualSecret", label: "Appliance's CHAP secret", secret: true, when: (v) => v.iscsiAuth === "mutual", hint: "Must differ from the initiators' secret." },
+    { name: "nvmeAuth", kind: "radio", label: "NVMe-oF authentication", value: hasNVMe ? "keep" : "none", options: [
+      ...(hasNVMe ? [{ value: "keep", label: `Keep the keys as they are${g.nvme_dhchap_ctrl_key_set ? " (bidirectional)" : ""}` }] : []),
+      { value: "none", label: "None: hosts connect by NQN" },
+      { value: "key", label: "DH-HMAC-CHAP: hosts must hold a key" },
+      { value: "both", label: "Bidirectional: the appliance proves itself too" },
+    ] },
+    { name: "nvmeKey", label: "Host key", secret: true, placeholder: "DHHC-1:00:...:", when: (v) => v.nvmeAuth === "key" || v.nvmeAuth === "both",
+      hint: "Make one with nvme gen-dhchap-key, and give the hosts the same key (nvme connect --dhchap-secret)." },
+    { name: "nvmeCtrlKey", label: "Appliance's key", secret: true, placeholder: "DHHC-1:00:...:", when: (v) => v.nvmeAuth === "both",
+      hint: "A second, different key; hosts pass it as --dhchap-ctrl-secret." },
   ];
+}
+
+// The credential part of a group's request: only what the choices change.
+function credentialsOf(x) {
+  const out = {};
+  if (x.iscsiAuth === "none") out.chap_user = "";
+  if (x.iscsiAuth === "chap" || x.iscsiAuth === "mutual") Object.assign(out, { chap_user: x.chapUser, chap_secret: x.chapSecret, mutual_chap_user: "", mutual_chap_secret: "" });
+  if (x.iscsiAuth === "mutual") Object.assign(out, { mutual_chap_user: x.mutualUser, mutual_chap_secret: x.mutualSecret });
+  if (x.nvmeAuth === "none") out.nvme_dhchap_key = "";
+  if (x.nvmeAuth === "key" || x.nvmeAuth === "both") Object.assign(out, { nvme_dhchap_key: x.nvmeKey, nvme_dhchap_ctrl_key: x.nvmeAuth === "both" ? x.nvmeCtrlKey : "" });
+  return out;
+}
+
+function groupAuth(g) {
+  const out = [];
+  if (g.secrets_missing) out.push(pill("Secrets missing", "warn"));
+  if (g.chap_user) out.push(pill(g.mutual_chap_user ? "Mutual CHAP" : "CHAP"));
+  if (g.nvme_auth) out.push(pill(g.nvme_dhchap_ctrl_key_set ? "NVMe auth, bidirectional" : "NVMe auth"));
+  return out.length ? out : "None";
 }
 
 async function createGroupACLDialog() {
@@ -1404,7 +1445,7 @@ async function createGroupACLDialog() {
     intro: "A set of hosts that exports can be shared with.",
     submit: "Create",
     fields: [{ name: "name", label: "Name", required: true }, ...groupFields(hostList)],
-    action: (x) => send("POST", "/initiator-groups", { name: x.name, host_ids: x.hosts, host_nqns: x.nqns, initiator_iqns: x.iqns, allowed_cidrs: x.cidrs }),
+    action: (x) => send("POST", "/initiator-groups", { name: x.name, host_ids: x.hosts, host_nqns: x.nqns, initiator_iqns: x.iqns, allowed_cidrs: x.cidrs, ...credentialsOf(x) }),
     done: (r) => { notify(`Created ${r.initiator_group.name}.`); rerender(); },
   });
 }
@@ -1413,11 +1454,12 @@ async function editGroupDialog(g, users) {
   const hostList = await list("/hosts", "hosts");
   openDialog({
     title: `Change ${g.name}`,
-    intro: users ? `It's applied at once to the ${users} export${users === 1 ? "" : "s"} that use it. Hosts that are taken out are cut off.` : "No exports use it yet.",
+    intro: users ? `It's applied at once to the ${users} export${users === 1 ? "" : "s"} that use it. Hosts that are taken out are cut off. ` +
+      "New authentication settings apply from each host's next login: connected hosts stay connected, and need the new settings before they reconnect." : "No exports use it yet.",
     submit: "Save",
     danger: users > 0,
     fields: groupFields(hostList, g),
-    action: (x) => send("PATCH", "/initiator-groups/" + encodeURIComponent(g.id), { host_ids: x.hosts, host_nqns: x.nqns, initiator_iqns: x.iqns, allowed_cidrs: x.cidrs }),
+    action: (x) => send("PATCH", "/initiator-groups/" + encodeURIComponent(g.id), { host_ids: x.hosts, host_nqns: x.nqns, initiator_iqns: x.iqns, allowed_cidrs: x.cidrs, ...credentialsOf(x) }),
     done: () => { notify(`Saved ${g.name}.`); rerender(); },
   });
 }
@@ -1454,6 +1496,7 @@ async function hosts() {
     table([
       { title: "Name", cell: (g) => el("strong", {}, g.name), text: (g) => g.name },
       { title: "Members", cell: (g) => groupMembers(g, hostsById) },
+      { title: "Authentication", cell: groupAuth },
       { title: "Used by", num: true, cell: (g) => `${usedBy(g.id)} exports` },
       { title: "", cell: (g) => el("div", { class: "row-actions" },
         can.provision && el("button", { onclick: () => editGroupDialog(g, usedBy(g.id)) }, "Change"),
