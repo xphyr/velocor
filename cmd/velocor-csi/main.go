@@ -33,6 +33,9 @@ func main() {
 			"Velocor portals (names or IDs, comma-separated, either protocol) for StorageClasses without a \"portals\" parameter")
 		metadata = flag.Bool("snapshot-metadata", os.Getenv("VELOCOR_SNAPSHOT_METADATA") == "true",
 			"Serve the SnapshotMetadata service (changed-block tracking) in the controller; needs the external-snapshot-metadata sidecar")
+		identity = flag.String("node-identity", envOr("VELOCOR_NODE_IDENTITY", string(csi.IdentityHost)),
+			"Names nodes connect under: host (the host's own hostnqn/hostid/IQN, reported through a ConfigMap) or derived (made up from the node name)")
+		namespace = flag.String("namespace", os.Getenv("POD_NAMESPACE"), "The driver's namespace (node identity ConfigMaps)")
 	)
 	flag.Parse()
 
@@ -57,16 +60,52 @@ func main() {
 		log.Printf("nodes authenticate: CHAP user %q, mutual %t", creds.User, creds.MutualUser != "")
 	}
 
+	// Real host identities (node.identity=host): the node reports its names before it registers
+	// with the kubelet; the controller registers them. Derived names need neither.
+	m := csi.DriverMode(*mode)
+	idMode := csi.IdentityMode(*identity)
+	if idMode != csi.IdentityHost && idMode != csi.IdentityDerived {
+		log.Fatalf("init velocor-csi: --node-identity %q: want host or derived", *identity)
+	}
+	var hostID csi.HostIdentity
+	var nodeIDs csi.NodeIdentities
+	if m == csi.ModeNode || m == csi.ModeAll {
+		// Read in either mode: after a switch to derived, a node keeps the host's names until its
+		// volumes detach, and must still be able to connect with them.
+		var notes []string
+		hostID, notes = csi.ReadHostIdentity("/")
+		if idMode == csi.IdentityHost {
+			for _, n := range notes {
+				log.Printf("node identity: %s (that protocol uses the derived name)", n)
+			}
+			if m == csi.ModeNode {
+				csi.PublishNodeIdentityRetrying(context.Background(), *namespace, *nodeID, hostID)
+			}
+		}
+	}
+	if idMode == csi.IdentityHost {
+		if m == csi.ModeController {
+			ids, err := csi.NewKubeNodeIdentities(*namespace)
+			if err != nil {
+				log.Fatalf("init velocor-csi: node identities: %v (or set --node-identity=derived)", err)
+			}
+			nodeIDs = ids
+		}
+	}
+	log.Printf("nodes connect under %s names", idMode)
+
 	drv, err := csi.NewDriver(csi.DriverConfig{
 		DriverName: *driverName,
 		Endpoint:   *endpoint,
 		NodeID:     *nodeID,
-		Mode:       csi.DriverMode(*mode),
+		Mode:       m,
 		Client:     client,
 
 		DefaultPortals:   *portals,
 		SnapshotMetadata: *metadata,
 		Credentials:      creds,
+		HostIdentity:     hostID,
+		NodeIdentities:   nodeIDs,
 	})
 	if err != nil {
 		log.Fatalf("init velocor-csi: %v", err)

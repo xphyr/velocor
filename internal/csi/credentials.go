@@ -95,15 +95,9 @@ func (s *ControllerServer) ensureGroupAuth(ctx context.Context, nodeID string, g
 	if authMatches(g, want) {
 		return nil
 	}
-	exports, err := s.client.ListExports(ctx)
+	n, err := s.nodeExports(ctx, nodeID)
 	if err != nil {
 		return err
-	}
-	n := 0
-	for _, e := range exports {
-		if e.NodeID == nodeID || (e.Shared && slices.Contains(e.NodeIDs, nodeID)) {
-			n++
-		}
 	}
 	if n > 0 {
 		return status.Errorf(codes.FailedPrecondition, "node %s has %d Velocor volume(s) attached with other authentication settings (CHAP user %q, NVMe keys %t; the driver's: %q, %t, or a changed secret), "+
@@ -111,4 +105,19 @@ func (s *ControllerServer) ensureGroupAuth(ctx context.Context, nodeID string, g
 			nodeID, n, g.CHAPUser, g.NVMeAuth, want.User, want.NVMeKey != "")
 	}
 	return s.client.SetInitiatorGroupCredentials(ctx, g.ID, want, credentialsTag(want))
+}
+
+// nodeExports counts the exports a node is in (its own and shared ones).
+func (s *ControllerServer) nodeExports(ctx context.Context, nodeID string) (int, error) {
+	exports, err := s.client.ListExports(ctx)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, e := range exports {
+		if e.NodeID == nodeID || (e.Shared && slices.Contains(e.NodeIDs, nodeID)) {
+			n++
+		}
+	}
+	return n, nil
 }

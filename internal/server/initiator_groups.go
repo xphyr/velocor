@@ -102,15 +102,18 @@ func (s *Server) applyCredentials(g *store.InitiatorGroup, req credentialsReques
 // checkNVMeHosts refuses a group that shares a host NQN with another group when either has NVMe
 // keys: nvmet keeps keys per host, for every subsystem, so the host would have to authenticate
 // everywhere or nowhere. (iSCSI CHAP is per target and initiator, so IQNs may be shared.)
-func (s *Server) checkNVMeHosts(g *store.InitiatorGroup) error {
-	mine, err := dataplane.ResolveGroup(s.store, g)
+func (s *Server) checkNVMeHosts(g *store.InitiatorGroup) error { return checkNVMeHostsIn(s.store, g) }
+
+// checkNVMeHostsIn is checkNVMeHosts against st (a store with a pending change applied).
+func checkNVMeHostsIn(st store.Store, g *store.InitiatorGroup) error {
+	mine, err := dataplane.ResolveGroup(st, g)
 	if err != nil {
 		return fmt.Errorf("%w: %v", store.ErrInvalidArgument, err)
 	}
 	if len(mine.HostNQNs) == 0 {
 		return nil
 	}
-	groups, err := s.store.ListInitiatorGroups()
+	groups, err := st.ListInitiatorGroups()
 	if err != nil {
 		return err
 	}
@@ -118,7 +121,7 @@ func (s *Server) checkNVMeHosts(g *store.InitiatorGroup) error {
 		if o.ID == g.ID || (!o.NVMeAuth && !g.NVMeAuth) {
 			continue
 		}
-		theirs, err := dataplane.ResolveGroup(s.store, o)
+		theirs, err := dataplane.ResolveGroup(st, o)
 		if err != nil {
 			continue // a dangling host there is reported where that group is used
 		}

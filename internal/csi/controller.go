@@ -36,10 +36,13 @@ type ControllerServer struct {
 	// defaultPortals is used for volumes whose StorageClass sets no "portals" parameter
 	// (--default-portals; names or IDs, either protocol).
 	defaultPortals string
-	mu             sync.Mutex // guards defaultPortals and auth
+	mu             sync.Mutex // guards defaultPortals, auth and identities
 	locks          keyLocks   // serializes calls per volume, name and node (locks.go)
 	// auth: the credentials nodes log in with (credentials.go); none unless CHAP is enabled.
 	auth chap.Credentials
+	// identities: where nodes report their own names (hostidentity.go); nil: derived names.
+	identities NodeIdentities
+	warned     warnOnce
 }
 
 // NewControllerServer creates a CSI ControllerServer.
@@ -339,8 +342,12 @@ func (s *ControllerServer) ControllerPublishVolume(ctx context.Context, req *csi
 		case exp.NodeID == "":
 			return nil, status.Errorf(codes.FailedPrecondition, "volume %s has a non-CSI export %s", vol.ID, exp.ID)
 		case exp.NodeID == req.GetNodeId() && !shared:
+			names, err := s.registeredNames(ctx, req.GetNodeId())
+			if err != nil {
+				return nil, mapAPIError(err)
+			}
 			return &csi.ControllerPublishVolumeResponse{
-				PublishContext: buildPublishContext(exp, exportPortals(exp, portals), vol),
+				PublishContext: withNames(buildPublishContext(exp, exportPortals(exp, portals), vol), names),
 			}, nil
 		default:
 			return nil, status.Errorf(codes.FailedPrecondition, "volume %s is already published to node %q", vol.ID, exp.NodeID)
@@ -348,11 +355,15 @@ func (s *ControllerServer) ControllerPublishVolume(ctx context.Context, req *csi
 	}
 	if sharedExp != nil {
 		if slices.Contains(sharedExp.NodeIDs, req.GetNodeId()) {
+			names, err := s.registeredNames(ctx, req.GetNodeId())
+			if err != nil {
+				return nil, mapAPIError(err)
+			}
 			return &csi.ControllerPublishVolumeResponse{
-				PublishContext: buildPublishContext(sharedExp, exportPortals(sharedExp, portals), vol),
+				PublishContext: withNames(buildPublishContext(sharedExp, exportPortals(sharedExp, portals), vol), names),
 			}, nil
 		}
-		igID, err := s.ensureNodeInitiatorGroup(ctx, req.GetNodeId())
+		igID, names, err := s.ensureNodeInitiatorGroup(ctx, req.GetNodeId())
 		if err != nil {
 			return nil, mapAPIError(err)
 		}
@@ -364,7 +375,7 @@ func (s *ControllerServer) ControllerPublishVolume(ctx context.Context, req *csi
 			return nil, mapAPIError(err)
 		}
 		return &csi.ControllerPublishVolumeResponse{
-			PublishContext: buildPublishContext(updated, exportPortals(updated, portals), vol),
+			PublishContext: withNames(buildPublishContext(updated, exportPortals(updated, portals), vol), names),
 		}, nil
 	}
 
@@ -379,7 +390,7 @@ func (s *ControllerServer) ControllerPublishVolume(ctx context.Context, req *csi
 		portalIDs[i] = p.ID
 	}
 
-	igID, err := s.ensureNodeInitiatorGroup(ctx, req.GetNodeId())
+	igID, names, err := s.ensureNodeInitiatorGroup(ctx, req.GetNodeId())
 	if err != nil {
 		return nil, mapAPIError(err)
 	}
@@ -402,7 +413,7 @@ func (s *ControllerServer) ControllerPublishVolume(ctx context.Context, req *csi
 	}
 
 	return &csi.ControllerPublishVolumeResponse{
-		PublishContext: buildPublishContext(exp, chosen, vol),
+		PublishContext: withNames(buildPublishContext(exp, chosen, vol), names),
 	}, nil
 }
 
@@ -754,48 +765,218 @@ func (s *ControllerServer) selectPool(ctx context.Context, poolParam string, req
 	return "", status.Errorf(codes.ResourceExhausted, "no storage pool can take %d more bytes (see each pool's available_bytes and space_state)", requiredBytes)
 }
 
-func (s *ControllerServer) ensureNodeInitiatorGroup(ctx context.Context, nodeID string) (string, error) {
+// ensureNodeInitiatorGroup makes sure the node has its host and initiator group on the appliance,
+// with the names and credentials it should have, and returns the group and the names the node
+// must connect with (which the publish context carries).
+func (s *ControllerServer) ensureNodeInitiatorGroup(ctx context.Context, nodeID string) (string, nodeNames, error) {
 	groupName := "csi-node-" + sanitizeName(nodeID)
 	unlock, err := s.locks.lock(ctx, "node:"+nodeID)
 	if err != nil {
-		return "", err
+		return "", nodeNames{}, err
 	}
 	defer unlock()
 	igs, err := s.client.ListInitiatorGroups(ctx)
 	if err != nil {
-		return "", err
+		return "", nodeNames{}, err
 	}
-	for _, g := range igs {
-		if g.Name == groupName {
-			return g.ID, s.ensureGroupAuth(ctx, nodeID, g)
-		}
-	}
-
 	hosts, err := s.client.ListHosts(ctx)
 	if err != nil {
-		return "", err
+		return "", nodeNames{}, err
 	}
-	var hostID string
+	host, err := s.ensureNodeHost(ctx, nodeID, groupName, hosts, igs)
+	if err != nil {
+		return "", nodeNames{}, err
+	}
+	names := nodeNames{HostNQN: host.HostNQN, InitiatorIQN: host.InitiatorIQN}
+	for _, g := range igs {
+		if g.Name == groupName {
+			return g.ID, names, s.ensureGroupAuth(ctx, nodeID, g)
+		}
+	}
+	ig, err := s.client.CreateInitiatorGroup(ctx, groupName, []string{host.ID})
+	if err != nil {
+		return "", nodeNames{}, err
+	}
+	return ig.ID, names, s.ensureGroupAuth(ctx, nodeID, ig)
+}
+
+// nodeNames are the names a node is registered under on the appliance; it connects with them.
+type nodeNames struct{ HostNQN, InitiatorIQN string }
+
+// withNames adds the names the node must connect with to a publish context. Node plugins from
+// before real identities ignore them and use the derived names, which is what an older
+// controller registered.
+func withNames(pc map[string]string, n nodeNames) map[string]string {
+	if n.HostNQN != "" {
+		pc[pcHostNQN] = n.HostNQN
+	}
+	if n.InitiatorIQN != "" {
+		pc[pcInitiatorIQN] = n.InitiatorIQN
+	}
+	return pc
+}
+
+// registeredNames returns the names the node's host has on the appliance (none if it has no
+// host, and then the node uses the derived ones).
+func (s *ControllerServer) registeredNames(ctx context.Context, nodeID string) (nodeNames, error) {
+	hosts, err := s.client.ListHosts(ctx)
+	if err != nil {
+		return nodeNames{}, err
+	}
+	groupName := "csi-node-" + sanitizeName(nodeID)
 	for _, h := range hosts {
 		if h.Name == groupName {
-			hostID = h.ID
-			break
+			return nodeNames{HostNQN: h.HostNQN, InitiatorIQN: h.InitiatorIQN}, nil
 		}
 	}
-	if hostID == "" {
-		nqn := nodeHostNQN(nodeID)
-		iqn := nodeInitiatorIQN(nodeID)
-		h, err := s.client.CreateHost(ctx, groupName, nqn, iqn, "")
-		if err != nil {
-			return "", err
-		}
-		hostID = h.ID
-	}
-	ig, err := s.client.CreateInitiatorGroup(ctx, groupName, []string{hostID})
+	return nodeNames{}, nil
+}
+
+// ensureNodeHost creates the node's host with the names it should have, or moves an existing
+// host to them while the node has no exports. A node with exports keeps the names it has: its
+// sessions would be refused when they next reconnect, and the publish context tells it which
+// names to use, so nothing has to wait. The caller holds the node's lock.
+func (s *ControllerServer) ensureNodeHost(ctx context.Context, nodeID, hostName string, hosts []*store.Host, igs []*store.InitiatorGroup) (*store.Host, error) {
+	want, err := s.wantNames(ctx, nodeID, hostName, hosts)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	return ig.ID, s.ensureGroupAuth(ctx, nodeID, ig)
+	var host *store.Host
+	for _, h := range hosts {
+		if h.Name == hostName {
+			host = h
+		}
+	}
+	if host != nil && host.HostNQN == want.HostNQN && host.InitiatorIQN == want.InitiatorIQN {
+		return host, nil
+	}
+	if host != nil {
+		n, err := s.nodeExports(ctx, nodeID)
+		if err != nil {
+			return nil, err
+		}
+		if n > 0 {
+			if s.warned.should(nodeID + "/keep-names") {
+				log.Printf("node %s keeps NVMe host %q and iSCSI initiator %q until its %d Velocor volume(s) detach; then it moves to %q and %q",
+					nodeID, host.HostNQN, host.InitiatorIQN, n, want.HostNQN, want.InitiatorIQN)
+			}
+			return host, nil
+		}
+	}
+	if err := foreignNames(want, hostName, hosts, igs); err != nil {
+		return nil, err
+	}
+	if host == nil {
+		return s.client.CreateHost(ctx, hostName, want.HostNQN, want.InitiatorIQN, "")
+	}
+	log.Printf("node %s: NVMe host %q -> %q, iSCSI initiator %q -> %q", nodeID, host.HostNQN, want.HostNQN, host.InitiatorIQN, want.InitiatorIQN)
+	return s.client.UpdateHost(ctx, host.ID, want.HostNQN, want.InitiatorIQN)
+}
+
+// wantNames works out the names a node should have: the host's own where it reported them and
+// nobody else has them, the derived ones otherwise.
+func (s *ControllerServer) wantNames(ctx context.Context, nodeID, hostName string, hosts []*store.Host) (nodeNames, error) {
+	d := derivedIdentity(nodeID)
+	want := nodeNames{HostNQN: d.HostNQN, InitiatorIQN: d.InitiatorIQN}
+	ids := s.nodeIdentities()
+	if ids == nil {
+		return want, nil
+	}
+	all, err := ids.Reported(ctx)
+	if err != nil {
+		return nodeNames{}, status.Errorf(codes.Unavailable, "node identities: %v", err)
+	}
+	mine, ok := all[nodeID]
+	if !ok {
+		if s.warned.should(nodeID + "/unreported") {
+			log.Printf("node %s hasn't reported its identity (yet); it uses the derived names", nodeID)
+		}
+		return want, nil
+	}
+	// Someone else's: another node reports it (a cloned VM), or another node's host on the
+	// appliance still has it (a node renamed or rebuilt). Fall back, and say so on the node.
+	taken := func(kind, name string, of func(HostIdentity) string, onHost func(*store.Host) string) bool {
+		for other, id := range all {
+			if other != nodeID && of(id) == name {
+				s.warn(ctx, nodeID, "DuplicateHostIdentity", fmt.Sprintf("this node and node %s both report %s %s (a cloned machine?); "+
+					"this node uses its derived name until it has its own (or set the chart's node.identity to derived)", other, kind, name))
+				return true
+			}
+		}
+		for _, h := range hosts {
+			if h.Name != hostName && strings.HasPrefix(h.Name, "csi-node-") && onHost(h) == name {
+				s.warn(ctx, nodeID, "DuplicateHostIdentity", fmt.Sprintf("host %s on the appliance (another node's) has %s %s; "+
+					"this node uses its derived name until that host is deleted (if its node is gone)", h.Name, kind, name))
+				return true
+			}
+		}
+		return false
+	}
+	if mine.HostNQN != "" && !taken("NVMe host NQN", mine.HostNQN,
+		func(h HostIdentity) string { return h.HostNQN }, func(h *store.Host) string { return h.HostNQN }) {
+		want.HostNQN = mine.HostNQN
+	}
+	if mine.InitiatorIQN != "" && !taken("iSCSI initiator name", mine.InitiatorIQN,
+		func(h HostIdentity) string { return h.InitiatorIQN }, func(h *store.Host) string { return h.InitiatorIQN }) {
+		want.InitiatorIQN = mine.InitiatorIQN
+	}
+	return want, nil
+}
+
+// foreignNames refuses names that a host or group the driver didn't make already has: an
+// administrator registered this machine by hand, and the driver doesn't take that over.
+func foreignNames(want nodeNames, hostName string, hosts []*store.Host, igs []*store.InitiatorGroup) error {
+	refuse := func(kind, name, owner string) error {
+		return status.Errorf(codes.FailedPrecondition, "%s %s already belongs to %s on the appliance, which the CSI driver didn't create; "+
+			"remove it there, or set the chart's node.identity to derived", kind, name, owner)
+	}
+	for _, h := range hosts {
+		if h.Name == hostName || strings.HasPrefix(h.Name, "csi-node-") {
+			continue
+		}
+		if want.HostNQN != "" && h.HostNQN == want.HostNQN {
+			return refuse("NVMe host NQN", want.HostNQN, "host "+h.Name)
+		}
+		if want.InitiatorIQN != "" && h.InitiatorIQN == want.InitiatorIQN {
+			return refuse("iSCSI initiator name", want.InitiatorIQN, "host "+h.Name)
+		}
+	}
+	for _, g := range igs {
+		if strings.HasPrefix(g.Name, "csi-node-") {
+			continue
+		}
+		if want.HostNQN != "" && slices.Contains(g.HostNQNs, want.HostNQN) {
+			return refuse("NVMe host NQN", want.HostNQN, "initiator group "+g.Name)
+		}
+		if want.InitiatorIQN != "" && slices.Contains(g.InitiatorIQNs, want.InitiatorIQN) {
+			return refuse("iSCSI initiator name", want.InitiatorIQN, "initiator group "+g.Name)
+		}
+	}
+	return nil
+}
+
+// SetNodeIdentities makes the controller register the identities nodes report (chart value
+// node.identity=host); without, every node gets the derived names.
+func (s *ControllerServer) SetNodeIdentities(n NodeIdentities) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.identities = n
+}
+
+func (s *ControllerServer) nodeIdentities() NodeIdentities {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.identities
+}
+
+func (s *ControllerServer) warn(ctx context.Context, nodeID, reason, msg string) {
+	if !s.warned.should(nodeID + "/" + reason + "/" + msg) {
+		return
+	}
+	log.Printf("node %s: %s", nodeID, msg)
+	if ids := s.nodeIdentities(); ids != nil {
+		ids.Warn(ctx, nodeID, reason, msg)
+	}
 }
 
 func nodeHostNQN(nodeID string) string {

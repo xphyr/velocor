@@ -95,3 +95,11 @@ and its bundle is in every namespace's openshift-service-ca.crt ConfigMap.
 {{- end -}}
 {{- end -}}
 {{- end -}}
+
+{{/*
+node.identity, "host" when unset: `helm upgrade --reuse-values` keeps an older release's values,
+which don't have it.
+*/}}
+{{- define "velocor-csi.nodeIdentity" -}}
+{{- .Values.node.identity | default "host" -}}
+{{- end }}

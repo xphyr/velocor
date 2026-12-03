@@ -33,7 +33,7 @@ func newFakeMounter() *fakeMounter {
 	return &fakeMounter{mounted: map[string]bool{}}
 }
 
-func (f *fakeMounter) ConnectTarget(_ context.Context, publishCtx map[string]string, _, _ string) (string, error) {
+func (f *fakeMounter) ConnectTarget(_ context.Context, publishCtx map[string]string, _ HostIdentity) (string, error) {
 	return "/dev/nvme0n1-" + publishCtx["export_id"], nil
 }
 

@@ -208,6 +208,19 @@ func (s *BoltStore) MutateInitiatorGroup(id string, fn func(*InitiatorGroup) err
 	return &out, nil
 }
 
+// MutateHost atomically applies fn to the Host record. The name is kept: it's unique, and
+// clients (the CSI driver) find their hosts by it.
+func (s *BoltStore) MutateHost(id string, fn func(*Host) error) (*Host, error) {
+	return mutateRecord(s.db, bucketHosts, id, func(h *Host) error {
+		name := h.Name
+		if err := fn(h); err != nil {
+			return err
+		}
+		h.Name = name
+		return nil
+	}, func(h *Host, id string) { h.ID = id })
+}
+
 // MutateExport atomically applies fn to the Export record.
 func (s *BoltStore) MutateExport(id string, fn func(*Export) error) (*Export, error) {
 	return mutateRecord(s.db, bucketExports, id, fn, func(e *Export, id string) { e.ID = id })

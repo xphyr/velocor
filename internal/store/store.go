@@ -132,6 +132,8 @@ type Store interface {
 	GetHost(id string) (*Host, error)
 	GetHostByName(name string) (*Host, error)
 	ListHosts() ([]*Host, error)
+	// MutateHost atomically applies fn to the Host record (its name can't change).
+	MutateHost(id string, fn func(*Host) error) (*Host, error)
 	DeleteHost(id string) error
 
 	// InitiatorGroups

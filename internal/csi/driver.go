@@ -41,6 +41,10 @@ type DriverConfig struct {
 	// Credentials, if set, are what nodes authenticate with (credentials.go): the controller
 	// gives them to the nodes' initiator groups, the node plugin logs in with them.
 	Credentials chap.Credentials
+	// HostIdentity: the host's own names (node plugin). NodeIdentities: where the controller
+	// finds what nodes reported; nil gives every node the derived names.
+	HostIdentity   HostIdentity
+	NodeIdentities NodeIdentities
 }
 
 // Driver hosts the CSI Identity, Controller, GroupController and Node gRPC services, and the
@@ -65,6 +69,7 @@ func NewDriver(cfg DriverConfig) (*Driver, error) {
 	if cfg.Mounter == nil {
 		m := NewLinuxMounter()
 		m.Auth = cfg.Credentials
+		m.HostIQN = cfg.HostIdentity.InitiatorIQN
 		cfg.Mounter = m
 	}
 
@@ -82,17 +87,23 @@ func NewDriver(cfg DriverConfig) (*Driver, error) {
 		cs := NewControllerServer(cfg.Client, cfg.NodeID)
 		cs.SetDefaultPortals(cfg.DefaultPortals)
 		cs.SetCredentials(cfg.Credentials)
+		cs.SetNodeIdentities(cfg.NodeIdentities)
 		csi.RegisterControllerServer(srv, cs)
 		csi.RegisterGroupControllerServer(srv, NewGroupControllerServer(cfg.Client))
-		csi.RegisterNodeServer(srv, NewNodeServer(cfg.NodeID, cfg.Mounter))
+		ns := NewNodeServer(cfg.NodeID, cfg.Mounter)
+		ns.SetHostIdentity(cfg.HostIdentity)
+		csi.RegisterNodeServer(srv, ns)
 	case ModeController:
 		cs := NewControllerServer(cfg.Client)
 		cs.SetDefaultPortals(cfg.DefaultPortals)
 		cs.SetCredentials(cfg.Credentials)
+		cs.SetNodeIdentities(cfg.NodeIdentities)
 		csi.RegisterControllerServer(srv, cs)
 		csi.RegisterGroupControllerServer(srv, NewGroupControllerServer(cfg.Client))
 	case ModeNode:
-		csi.RegisterNodeServer(srv, NewNodeServer(cfg.NodeID, cfg.Mounter))
+		ns := NewNodeServer(cfg.NodeID, cfg.Mounter)
+		ns.SetHostIdentity(cfg.HostIdentity)
+		csi.RegisterNodeServer(srv, ns)
 	default:
 		return nil, fmt.Errorf("unsupported driver mode %q", cfg.Mode)
 	}

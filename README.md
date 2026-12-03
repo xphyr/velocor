@@ -605,6 +605,44 @@ attached to it: an attached one would be cut off when it next reconnected. Until
 drained, attaching another volume there fails with an event saying so. Turning it on is easiest
 before the first volume is attached; on a cluster in use, drain the nodes one at a time.
 
+#### Node identities
+
+Each node connects under its host's own names: the NVMe host NQN and host ID in
+`/etc/nvme/hostnqn` and `/etc/nvme/hostid`, and the iSCSI initiator name in
+`/etc/iscsi/initiatorname.iscsi`. The appliance's host list then shows the same names as the
+host itself. The node plugin reports them in a ConfigMap (`velocor-node-<node>` in the driver's
+namespace, removed along with its Node), and the controller registers them.
+
+- **Missing files:** a node without these files, or with names the appliance can't accept, uses
+  names made up from the node name for that protocol.
+- **Shared names:** if two nodes report the same name (cloned machines), neither uses it. Both
+  fall back to made-up names for that protocol, and each gets a `DuplicateHostIdentity` warning
+  event on its ConfigMap (`kubectl get events -n <driver namespace>`).
+- **Names registered by hand:** if a name already belongs to a host or initiator group that you
+  registered on the appliance yourself, attaching to that node fails with a message naming it.
+- **Upgrades:** a node with volumes attached keeps its current names until they detach, then
+  moves.
+- **Turning it off:** `--set node.identity=derived` uses the made-up names everywhere, as earlier
+  versions did, and installs no ConfigMap permissions.
+- **Other iSCSI users on the node:** with a made-up name the node plugin logs in through an
+  open-iscsi iface of its own, `velocor-<hash>`. open-iscsi uses every iface on the host for a
+  discovery or login without `-I`, so another iSCSI user on the node (another CSI driver, or
+  `iscsiadm` by hand) can end up logged in through Velocor's iface, under Velocor's initiator
+  name. With the host's own names Velocor uses the `default` iface and makes none, but a node
+  that ran an earlier version, or runs with `node.identity=derived`, still has its iface. The
+  driver never deletes it, because other sessions may use it. To check a node:
+
+  ```bash
+  iscsiadm -m iface                      # velocor-<hash> ifaces
+  iscsiadm -m session -P 1 | grep -E 'Target:|Iface Name:'
+  ```
+
+  Once no session uses the iface (Velocor's volumes on that node have moved to the host's names,
+  and no other driver's session shows it), remove its node records and then the iface:
+  `iscsiadm -m node -I velocor-<hash> -o delete`, then `iscsiadm -m iface -I velocor-<hash> -o delete`.
+  If another driver's session runs through it, leave it in place until that session has logged
+  out; that driver's owners decide when.
+
 Optionally, install the `VolumeSnapshotClass` and `VolumeGroupSnapshotClass`:
 
 ```bash
