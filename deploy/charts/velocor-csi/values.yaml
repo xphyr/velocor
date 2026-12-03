@@ -69,8 +69,8 @@ node:
   # (/etc/iscsi/initiatorname.iscsi), reported through a ConfigMap per node (velocor-node-<node>)
   # and registered by the controller; a node with volumes attached moves to them once its
   # volumes have detached. A name two nodes share (cloned machines) falls back to derived on both
-  # nodes, with a warning event on each. derived: names made up from the node name, and no
-  # extra RBAC.
+  # nodes, with a warning event on each one's ConfigMap. derived: names made up from the node
+  # name, and no extra RBAC.
   identity: host
   resources: {}
   nodeSelector: {}

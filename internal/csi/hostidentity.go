@@ -154,15 +154,21 @@ func (n *KubeNodeIdentities) Reported(ctx context.Context) (map[string]HostIdent
 	return out, nil
 }
 
+// Warn records a warning event on the node's identity ConfigMap, in the driver's namespace. An
+// event on the Node itself would have to go in "default" (the API server puts a cluster-scoped
+// object's events there), and the driver needs no access outside its namespace. `kubectl get
+// events -n <driver namespace>` and `kubectl describe configmap velocor-node-<node>` show it.
 func (n *KubeNodeIdentities) Warn(ctx context.Context, nodeID, reason, message string) {
 	now := time.Now().UTC().Format(time.RFC3339)
+	name := kubeName(identityPrefix, nodeID)
 	ev := map[string]any{
-		"apiVersion":     "v1",
-		"kind":           "Event",
-		"metadata":       map[string]any{"generateName": kubeName("", nodeID) + "."},
-		"involvedObject": map[string]any{"apiVersion": "v1", "kind": "Node", "name": nodeID},
+		"apiVersion": "v1",
+		"kind":       "Event",
+		"metadata":   map[string]any{"generateName": name + ".", "namespace": n.namespace},
+		"involvedObject": map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "name": name,
+			"namespace": n.namespace},
 		"reason":         reason,
-		"message":        message,
+		"message":        "node " + nodeID + ": " + message,
 		"type":           "Warning",
 		"source":         map[string]any{"component": "velocor-csi-controller"},
 		"firstTimestamp": now,
@@ -170,8 +176,6 @@ func (n *KubeNodeIdentities) Warn(ctx context.Context, nodeID, reason, message s
 		"count":          1,
 	}
 	body, _ := json.Marshal(ev)
-	// In the driver's namespace: `kubectl describe node` finds a Node's events in any namespace,
-	// and the driver needs no access to others.
 	if code, err := n.k.do(ctx, http.MethodPost, "/api/v1/namespaces/"+url.PathEscape(n.namespace)+"/events", "application/json", body); err != nil || code >= 300 {
 		log.Printf("node %s: can't record event %s (HTTP %d %v): %s", nodeID, reason, code, err, message)
 	}

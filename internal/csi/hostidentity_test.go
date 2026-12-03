@@ -186,7 +186,11 @@ func TestNodeIdentityRecord(t *testing.T) {
 		t.Fatalf("reported: %+v", all)
 	}
 	(&KubeNodeIdentities{k: k, namespace: "velocor-csi"}).Warn(ctx, "worker-1", "DuplicateHostIdentity", "msg")
-	if len(f.events) != 1 || f.events[0]["type"] != "Warning" || f.events[0]["involvedObject"].(map[string]any)["kind"] != "Node" {
+	if len(f.events) != 1 {
+		t.Fatalf("events: %+v", f.events)
+	}
+	if obj, _ := f.events[0]["involvedObject"].(map[string]any); f.events[0]["type"] != "Warning" ||
+		obj["kind"] != "ConfigMap" || obj["name"] != "velocor-node-worker-1" || obj["namespace"] != "velocor-csi" {
 		t.Fatalf("events: %+v", f.events)
 	}
 }

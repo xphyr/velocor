@@ -119,7 +119,7 @@ plugin reads the host's files in both modes, so a switch back to `derived` works
 
 - **Two nodes report the same hostnqn or IQN** (cloned VMs). Neither gets it: which one came
   first can't be told reliably. Each uses the derived name for that protocol, and gets a
-  warning event (in the driver's namespace, which `kubectl describe node` shows) naming the
+  warning event on its identity ConfigMap, in the driver's namespace, naming the
   other node and the fix: give the clone its own identity, or set
   `node.identity: derived`.
 - **Another node's host on the appliance still has the name** (a node renamed or rebuilt, whose
@@ -178,5 +178,6 @@ settings live in the node record (#59), per target, portal and iface, so they wo
 ## Decisions (2026-12-03)
 
 1. `node.identity` defaults to `host`. Upgraded clusters move node by node as nodes drain.
-2. A duplicate falls back to the derived name for that protocol, with a warning event on the
-   Node. It doesn't block the node.
+2. A duplicate falls back to the derived name for that protocol, with a warning event. The
+   event is on the node's identity ConfigMap, because an event on a Node has to go in
+   `default`, and the driver stays in its own namespace. It doesn't block the node.
