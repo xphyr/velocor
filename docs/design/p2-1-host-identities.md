@@ -144,8 +144,9 @@ the initiator name, with `iface.initiatorname` set), so the host's global
 the host's `default` iface, which already has that name. A dedicated iface with the same name
 would be worse than useless: open-iscsi discovery and login without `-I` use every iface on the
 host, so other iSCSI users on the node would log in through both and get two disks for one LUN.
-The lab test found exactly that kind of leak with the derived iface (see TODO P2-17). CHAP
-settings live in the node record (#59), per target, portal and iface, so they work with either.
+The lab test found exactly that kind of leak with the derived iface; the README ("Node
+identities") says how to find and remove a leftover one. CHAP settings live in the node record
+(#59), per target, portal and iface, so they work with either.
 
 ## What this doesn't cover
 

@@ -62,13 +62,6 @@ doesn't block the rest.
 - [ ] **P2-13. virtio-blk disks are invisible.** Discovery drops `vdX` devices (`rotational=1`, no
   model). Treat `virtio_blk` as an SSD candidate; require a serial for pool members and say why
   a disk without one can't be used.
-- [ ] **P2-17. Other iSCSI users log in through Velocor's ifaces.** open-iscsi discovery and login
-  without `-I` use every iface on the host, so the dedicated iface the node plugin makes for a
-  derived initiator name gets picked up too. Seen 2026-12-03 on snoarm: the Synology CSI driver's
-  session runs through `velocor-e3c377c2`, under Velocor's derived IQN. With real identities
-  (the default) Velocor uses the host's `default` iface and makes none. *Left:* clusters that ran
-  an earlier version keep the old iface. Remove a Velocor iface once nothing uses it, or document
-  it; either way, ask the other driver's owners before touching a session of theirs.
 - [ ] **P2-10 (rest). Recovery after an unclean stop** on the kernel stack: measure (md resyncs dirty
   regions by its bitmap). iSCSI hosts give up after `replacement_timeout` (120 s) where NVMe/TCP
   hosts wait, so raise it from the CSI node.
