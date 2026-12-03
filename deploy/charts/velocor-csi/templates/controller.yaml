@@ -72,7 +72,7 @@ spec:
                 fieldRef:
                   fieldPath: metadata.namespace
             - name: VELOCOR_NODE_IDENTITY
-              value: {{ .Values.node.identity | quote }}
+              value: {{ include "velocor-csi.nodeIdentity" . | quote }}
             {{- if .Values.auth.portalOverride }}
             - name: VELOCOR_PORTAL_OVERRIDE
               value: {{ .Values.auth.portalOverride | quote }}

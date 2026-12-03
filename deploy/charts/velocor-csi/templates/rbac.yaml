@@ -1,5 +1,6 @@
-{{- if not (has .Values.node.identity (list "host" "derived")) }}
-{{- fail (printf "node.identity must be host or derived, not %q" .Values.node.identity) }}
+{{- $identity := include "velocor-csi.nodeIdentity" . }}
+{{- if not (has $identity (list "host" "derived")) }}
+{{- fail (printf "node.identity must be host or derived, not %q" $identity) }}
 {{- end }}
 {{- $sm := include "velocor-csi.snapshotMetadata" . | fromYaml }}
 apiVersion: v1
@@ -111,7 +112,7 @@ subjects:
     name: velocor-csi-node
     namespace: {{ .Release.Namespace }}
 {{- end }}
-{{- if eq .Values.node.identity "host" }}
+{{- if eq $identity "host" }}
 ---
 # Real host identities: each node plugin writes its ConfigMap (velocor-node-<node>), owned by its
 # Node; the controller reads them. Only in the driver's namespace.
