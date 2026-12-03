@@ -214,7 +214,9 @@ SPDK (design note, performance.md).
   in-memory data plane; volumes always thin. Found by modelling md: a rebuild was shown as FAILED,
   a degraded pool stayed UNAVAILABLE after a reboot, a stopped scrub was recorded as finished.
   Found on the appliance: Fedora's weekly `raid-check` would scrub velod's arrays on its own
-  (masked, with `mdmonitor`).
+  (masked, with `mdmonitor`). Finished 2026-12-03: a 24 h soak on both clusters passed (288 cycles
+  each, 96 snapshot verifies with no bad block, no failure or outage, worst pause 0.46 s), and the
+  disk-replacement lab VM was rebuilt on the kernel data plane.
 - **Closed by the move:** P0-7 (one bad sector took a mirror offline: md fails that read only), L-6
   (a full pool gives ENOSPC), L-1 (flushes reach the drives), L-4 (RAID10), P2-4 (SPDK cores),
   P2-14 (iSCSI write splitting), P2-16 (the slow writes were SPDK's baseline), P2-3(reconciler

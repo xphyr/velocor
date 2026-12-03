@@ -11,15 +11,12 @@ commit. Keep entries short: the problem, where it stands, the next step.
 
 ---
 
-## Kernel data plane (K-4, the last phase)
+## Kernel data plane
 
 The data plane is the kernel's (md, LVM thin, nvmet, LIO) since 2026-11-24; SPDK is gone. K-0 to
 K-3 and what each found are in [docs/review-history.md](docs/review-history.md), the design in
 [docs/design/kernel-dataplane.md](docs/design/kernel-dataplane.md).
 
-- [ ] **K-4 (rest).**
-  - the 24 h soak on both clusters (the 12 h one passed, see review-history.md K-4);
-  - rebuild the P0-1 lab VM, which still runs SPDK.
 - [ ] **K-3 (rest). Performance to look at on real hardware:**
   - iSCSI 4k random read 23.6k IOPS (SPDK 34.3k): LIO runs a connection in one receive thread,
     and the host opens one session. More sessions per volume (P1-13) would spread it.
@@ -33,13 +30,13 @@ K-3 and what each found are in [docs/review-history.md](docs/review-history.md),
 The first final release waits for these. Hardware validation (below) is part of the gate but
 doesn't block the rest.
 
-- [ ] **P2-1 (in progress, branch p2-1-chap). Host authentication and real host identities.**
-  Optional authentication is written (initiator group credentials: iSCSI CHAP / mutual CHAP, NVMe
-  DH-HMAC-CHAP; secrets sealed with a key beside the database; API, UI, veloctl; CSI `chap.enabled`).
-  *Left:* run the kernel integration test (`TestExportAuthentication`) on a lab VM; test the CSI
-  path on both clusters (RHCOS's nvme-cli and kernel with DH-HMAC-CHAP); then real host
-  identities (the node plugin uses the host's hostnqn / IQN instead of names derived from the
-  node name; the node has no API access, so its identity must reach the controller another way).
+- [ ] **P2-1 (in progress). Host authentication and real host identities.**
+  Optional authentication is done (#59; CHAP, mutual CHAP, NVMe DH-HMAC-CHAP; CSI `chap.enabled`),
+  tested on a real kernel and on both clusters (RHCOS nvme-cli on x86 and arm64, an appliance
+  reboot with authenticated sessions attached). *Left:* real host identities, the node plugin
+  using the host's own hostnqn / hostid / IQN: design in
+  [docs/design/p2-1-host-identities.md](docs/design/p2-1-host-identities.md); a click-through of
+  the web UI's credential dialogs.
 - [ ] **Hardware validation:** everything under [Waiting on real hardware](#waiting-on-real-hardware).
 - [ ] **B16 (rest).** The pre-review `latest` tags on ghcr.io (build 977d4ae, 2026-11-14) stay
   until the first final release replaces them; check they did.
