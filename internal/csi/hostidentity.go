@@ -170,8 +170,9 @@ func (n *KubeNodeIdentities) Warn(ctx context.Context, nodeID, reason, message s
 		"count":          1,
 	}
 	body, _ := json.Marshal(ev)
-	// Node events go in "default", where `kubectl describe node` looks for them.
-	if code, err := n.k.do(ctx, http.MethodPost, "/api/v1/namespaces/default/events", "application/json", body); err != nil || code >= 300 {
+	// In the driver's namespace: `kubectl describe node` finds a Node's events in any namespace,
+	// and the driver needs no access to others.
+	if code, err := n.k.do(ctx, http.MethodPost, "/api/v1/namespaces/"+url.PathEscape(n.namespace)+"/events", "application/json", body); err != nil || code >= 300 {
 		log.Printf("node %s: can't record event %s (HTTP %d %v): %s", nodeID, reason, code, err, message)
 	}
 }

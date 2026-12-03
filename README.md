@@ -615,8 +615,9 @@ namespace, removed along with its Node), and the controller registers them.
 
 - **Missing files:** a node without these files, or with names the appliance can't accept, uses
   names made up from the node name for that protocol.
-- **Shared names:** two nodes with the same name (cloned machines) are told apart the same way.
-  The second node gets a made-up name and a `DuplicateHostIdentity` warning event.
+- **Shared names:** if two nodes report the same name (cloned machines), neither uses it. Both
+  fall back to made-up names for that protocol, and each gets a `DuplicateHostIdentity` warning
+  event.
 - **Names registered by hand:** if a name already belongs to a host or initiator group that you
   registered on the appliance yourself, attaching to that node fails with a message naming it.
 - **Upgrades:** a node with volumes attached keeps its current names until they detach, then

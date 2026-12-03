@@ -129,7 +129,7 @@ func (f *fakeKube) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusCreated)
 		}
 		_ = json.NewEncoder(w).Encode(c)
-	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/namespaces/default/events":
+	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/namespaces/velocor-csi/events":
 		var ev map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&ev)
 		f.events = append(f.events, ev)

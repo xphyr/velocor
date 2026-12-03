@@ -117,9 +117,10 @@ plugin reads the host's files in both modes, so a switch back to `derived` works
 
 ### 3. Duplicates and conflicts are refused, not merged
 
-- **Two nodes report the same hostnqn or IQN** (cloned VMs). The controller doesn't register
-  the second one. It uses the derived name for that protocol and records a warning event on
-  the Node, naming the other node and the fix: give the clone its own identity, or set
+- **Two nodes report the same hostnqn or IQN** (cloned VMs). Neither gets it: which one came
+  first can't be told reliably. Each uses the derived name for that protocol, and gets a
+  warning event (in the driver's namespace, which `kubectl describe node` shows) naming the
+  other node and the fix: give the clone its own identity, or set
   `node.identity: derived`.
 - **Another node's host on the appliance still has the name** (a node renamed or rebuilt, whose
   old host wasn't deleted). Handled like a duplicate: derived name, warning event.
