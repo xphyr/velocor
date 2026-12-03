@@ -47,10 +47,10 @@ func TestParseFeatureValue(t *testing.T) {
 
 func TestParseSSPeers(t *testing.T) {
 	out := "0      0      127.0.0.1:14421    127.0.0.1:53210\n" +
-		"0      0      172.16.20.115:4420 172.16.20.80:41000\n" +
-		"0      0      [::ffff:172.16.20.115]:4420 [::ffff:172.16.20.81]:41001\n" +
+		"0      0      192.0.2.10:4420 192.0.2.80:41000\n" +
+		"0      0      [::ffff:192.0.2.10]:4420 [::ffff:192.0.2.81]:41001\n" +
 		"0      0      10.0.0.1:4420      10.0.0.9:1\n"
-	if got := parseSSPeers(out, "172.16.20.115", 4420); !slices.Equal(got, []string{"172.16.20.80", "172.16.20.81"}) {
+	if got := parseSSPeers(out, "192.0.2.10", 4420); !slices.Equal(got, []string{"192.0.2.80", "192.0.2.81"}) {
 		t.Errorf("peers %v", got)
 	}
 	if got := parseSSPeers(out, "0.0.0.0", 4420); len(got) != 3 {

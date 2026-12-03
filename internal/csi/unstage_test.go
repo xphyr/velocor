@@ -16,12 +16,12 @@ import (
 )
 
 func TestParseISCSISessions(t *testing.T) {
-	out := "tcp: [2] 172.16.20.115:3260,1 iqn.2026-11.io.velocor:csi-vol-df5d4aaeea83-ede24dfd845f (non-flash)\n" +
+	out := "tcp: [2] 192.0.2.10:3260,1 iqn.2026-11.io.velocor:csi-vol-df5d4aaeea83-ede24dfd845f (non-flash)\n" +
 		"tcp: [14] [fd00::5]:3260,1 iqn.2000-01.com.synology:syno1221.pvc-3e55 (non-flash)\n" +
 		"iscsiadm: No active sessions.\n"
 	got := parseISCSISessions(out)
 	want := []iscsiSession{
-		{SID: "2", Portal: "172.16.20.115:3260", Target: "iqn.2026-11.io.velocor:csi-vol-df5d4aaeea83-ede24dfd845f"},
+		{SID: "2", Portal: "192.0.2.10:3260", Target: "iqn.2026-11.io.velocor:csi-vol-df5d4aaeea83-ede24dfd845f"},
 		{SID: "14", Portal: "[fd00::5]:3260", Target: "iqn.2000-01.com.synology:syno1221.pvc-3e55"},
 	}
 	if !slices.Equal(got, want) {
@@ -62,8 +62,8 @@ func TestDisconnectISCSIFindsTheTargetsSessions(t *testing.T) {
 	const mine = "iqn.2026-11.io.velocor:csi-vol-aaa-ede24dfd845f"
 	const other = "iqn.2026-11.io.velocor:csi-vol-bbb-ede24dfd845f"
 	dir := fakeISCSIAdm(t,
-		"tcp: [2] 172.16.20.115:3260,1 "+mine+" (non-flash)\ntcp: [3] 172.16.20.115:3260,1 "+other+" (non-flash)\n",
-		"172.16.20.115:3260,1 "+mine+"\n172.16.15.112:3260,1 "+mine+"\n172.16.20.115:3260,1 "+other+"\n")
+		"tcp: [2] 192.0.2.10:3260,1 "+mine+" (non-flash)\ntcp: [3] 192.0.2.10:3260,1 "+other+" (non-flash)\n",
+		"192.0.2.10:3260,1 "+mine+"\n198.51.100.10:3260,1 "+mine+"\n192.0.2.10:3260,1 "+other+"\n")
 	m := &LinuxMounter{}
 	err := m.DisconnectTarget(context.Background(), map[string]string{"protocol": "ISCSI", "target_iqn": mine,
 		"portal_ip": "10.9.9.9", "portal_port": "3260"})
@@ -92,7 +92,7 @@ func TestDisconnectISCSIFindsTheTargetsSessions(t *testing.T) {
 // retries instead of detaching the volume under a live session.
 func TestDisconnectISCSIFailsIfTheSessionStays(t *testing.T) {
 	const mine = "iqn.2026-11.io.velocor:csi-vol-aaa-ede24dfd845f"
-	dir := fakeISCSIAdm(t, "tcp: [2] 172.16.20.115:3260,1 "+mine+" (non-flash)\n", "")
+	dir := fakeISCSIAdm(t, "tcp: [2] 192.0.2.10:3260,1 "+mine+" (non-flash)\n", "")
 	// Make logout a no-op.
 	script, _ := os.ReadFile(filepath.Join(dir, "iscsiadm"))
 	_ = os.WriteFile(filepath.Join(dir, "iscsiadm"), []byte(strings.Replace(string(script), `grep -v "^tcp: \[$4\] " "$d/sessions" > "$d/s.new"; mv "$d/s.new" "$d/sessions"`, `true`, 1)), 0o755)
