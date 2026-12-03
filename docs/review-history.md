@@ -114,6 +114,21 @@ How things are tested: [testing.md](testing.md).
 
 ## Hardening (P2)
 
+- **P2-1. Hosts were trusted by name alone, under names made up by the driver.** Optional
+  authentication per initiator group: iSCSI CHAP and mutual CHAP, NVMe/TCP DH-HMAC-CHAP (one-way
+  or bidirectional); API, UI, CLI; the CSI chart's `chap.enabled` sets it on the nodes' groups.
+  a7dbfed (#59). CSI nodes now connect under their hosts' own names (hostnqn, hostid, initiator
+  name; chart `node.identity: host`, the default), reported through a ConfigMap per node and
+  registered by the controller; nodes with exports keep their names until they detach; names
+  two nodes share fall back to derived ones with a warning event; `PATCH /api/v1/hosts/{id}`
+  ([design](design/p2-1-host-identities.md)). 25bbdbc to 96ac497 (2026-12-03). Lab, both
+  clusters: CHAP one-way and mutual, DH-HMAC-CHAP on RHCOS x86 and arm64, an appliance reboot
+  with authenticated sessions; an upgrade with volumes attached, drains, a forged duplicate, an
+  appliance reboot with 9 volumes under real names; UI dialogs clicked through. Found: `helm
+  --reuse-values` left `node.identity` unset; a dedicated iface with the host's own IQN would
+  make other iSCSI users log in twice (the host's `default` iface is used instead); events on a
+  Node must be in `default`. Leftover `velocor-<hash>` ifaces are documented in the README, not
+  removed.
 - **P2-2. No background scrub.** SPDK patch 0004 adds a RAID scrub: RAID1 windows are quiesced,
   read from every member and compared; unreadable copies are rewritten, mismatching copies made
   equal (SPDK has no resync after an unclean stop), a failed rewrite fails the member; RAID0 gets

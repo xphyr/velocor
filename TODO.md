@@ -30,14 +30,6 @@ K-3 and what each found are in [docs/review-history.md](docs/review-history.md),
 The first final release waits for these. Hardware validation (below) is part of the gate but
 doesn't block the rest.
 
-- [ ] **P2-1 (in progress). Host authentication and real host identities.**
-  Optional authentication is done (#59; CHAP, mutual CHAP, NVMe DH-HMAC-CHAP; CSI `chap.enabled`),
-  tested on a real kernel and on both clusters (RHCOS nvme-cli on x86 and arm64, an appliance
-  reboot with authenticated sessions attached). Real host identities are written (chart
-  `node.identity: host`, the default; design in
-  [docs/design/p2-1-host-identities.md](docs/design/p2-1-host-identities.md)). *Left:* test them
-  on both clusters (upgrade with volumes attached, drain, CHAP, a duplicate, an appliance reboot);
-  a click-through of the web UI's credential dialogs.
 - [ ] **Hardware validation:** everything under [Waiting on real hardware](#waiting-on-real-hardware).
 - [ ] **B16 (rest).** The pre-review `latest` tags on ghcr.io (build 977d4ae, 2026-11-14) stay
   until the first final release replaces them; check they did.
