@@ -31,6 +31,7 @@ import (
 	"github.com/velocor/velocor/internal/meta"
 	"github.com/velocor/velocor/internal/monitoring"
 	"github.com/velocor/velocor/internal/reconciler"
+	"github.com/velocor/velocor/internal/secrets"
 	"github.com/velocor/velocor/internal/store"
 	"github.com/velocor/velocor/internal/version"
 )
@@ -62,6 +63,13 @@ type Server struct {
 	// scrubMu serializes the scrub scheduler and the scrub API (docs/review-history.md P2-2).
 	scrubMu  sync.Mutex
 	netQuery func(context.Context) NetworkStatus // tests
+	// secrets seals initiator groups' credentials (nil: credentials are refused).
+	secrets *secrets.Box
+}
+
+// WithSecrets gives the key that initiator groups' credentials are sealed with.
+func WithSecrets(b *secrets.Box) Option {
+	return func(s *Server) { s.secrets = b }
 }
 
 // WithInsecureHTTP records that the API is served over plain HTTP, so status can warn about it.
@@ -871,62 +879,6 @@ func (s *Server) handleDeleteHost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{})
-}
-
-func (s *Server) handleListInitiatorGroups(w http.ResponseWriter, _ *http.Request) {
-	groups, err := s.store.ListInitiatorGroups()
-	if err != nil {
-		writeError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"initiator_groups": groups})
-}
-
-func (s *Server) handleGetInitiatorGroup(w http.ResponseWriter, r *http.Request) {
-	group, err := s.store.GetInitiatorGroup(r.PathValue("id"))
-	if err != nil {
-		writeError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"initiator_group": group})
-}
-
-func (s *Server) handleCreateInitiatorGroup(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Name          string   `json:"name"`
-		HostIDs       []string `json:"host_ids"`
-		HostNQNs      []string `json:"host_nqns"`
-		InitiatorIQNs []string `json:"initiator_iqns"`
-		AllowedCIDRs  []string `json:"allowed_cidrs"`
-		CHAPUser      string   `json:"chap_user"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, fmt.Errorf("%w: invalid json body", store.ErrInvalidArgument))
-		return
-	}
-	if err := validateInitiators(req.HostNQNs, req.InitiatorIQNs); err != nil {
-		writeError(w, err)
-		return
-	}
-	if strings.TrimSpace(req.CHAPUser) != "" {
-		// Accepting CHAP settings without enforcing them would be a false sense of security.
-		writeError(w, fmt.Errorf("%w: CHAP authentication is not implemented yet", store.ErrInvalidArgument))
-		return
-	}
-	group := &store.InitiatorGroup{
-		ID:            newResourceID("ig"),
-		Name:          req.Name,
-		HostIDs:       req.HostIDs,
-		HostNQNs:      req.HostNQNs,
-		InitiatorIQNs: req.InitiatorIQNs,
-		AllowedCIDRs:  req.AllowedCIDRs,
-		CHAPUser:      req.CHAPUser,
-	}
-	if err := s.store.CreateInitiatorGroup(group); err != nil {
-		writeError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusCreated, map[string]any{"initiator_group": group})
 }
 
 // validateInitiators checks an initiator group's host NQNs and initiator IQNs (empty entries are

@@ -48,6 +48,15 @@ func main() {
 		client = c
 	}
 
+	// Optional: CHAP is off unless the chart's chap.enabled sets these.
+	creds, err := csi.CredentialsFromEnv()
+	if err != nil {
+		log.Fatalf("init velocor-csi: %v", err)
+	}
+	if creds.User != "" {
+		log.Printf("nodes authenticate: CHAP user %q, mutual %t", creds.User, creds.MutualUser != "")
+	}
+
 	drv, err := csi.NewDriver(csi.DriverConfig{
 		DriverName: *driverName,
 		Endpoint:   *endpoint,
@@ -57,6 +66,7 @@ func main() {
 
 		DefaultPortals:   *portals,
 		SnapshotMetadata: *metadata,
+		Credentials:      creds,
 	})
 	if err != nil {
 		log.Fatalf("init velocor-csi: %v", err)

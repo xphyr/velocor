@@ -19,6 +19,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/velocor/velocor/internal/chap"
 )
 
 // VolumeStats holds filesystem or block device capacity/inode usage.
@@ -54,6 +56,8 @@ type Mounter interface {
 // LinuxMounter implements Mounter using nvme-cli, iscsiadm, mount/umount, mkfs, and unix syscalls.
 type LinuxMounter struct {
 	SysRoot string // defaults to /sys
+	// Auth: the credentials to log in with (credentials.go); none unless CHAP is enabled.
+	Auth chap.Credentials
 }
 
 // NewLinuxMounter creates a LinuxMounter.
@@ -228,7 +232,7 @@ func (m *LinuxMounter) ConnectTarget(ctx context.Context, publishCtx map[string]
 		}
 		var errs []error
 		for _, a := range addrs {
-			if err := iscsiLogin(ctx, iscsiPortalAddr(a.ip, a.port), iqn, iface); err != nil {
+			if err := iscsiLogin(ctx, iscsiPortalAddr(a.ip, a.port), iqn, iface, m.Auth); err != nil {
 				errs = append(errs, err)
 				continue
 			}
@@ -263,6 +267,12 @@ func (m *LinuxMounter) ConnectTarget(ctx context.Context, publishCtx map[string]
 			if hostNQN != "" {
 				args = append(args, "-q", hostNQN, "-I", deterministicHostID(hostNQN))
 			}
+			if m.Auth.NVMeKey != "" {
+				args = append(args, "--dhchap-secret", m.Auth.NVMeKey)
+				if m.Auth.NVMeCtrlKey != "" {
+					args = append(args, "--dhchap-ctrl-secret", m.Auth.NVMeCtrlKey)
+				}
+			}
 			out, err := exec.CommandContext(ctx, "nvme", args...).CombinedOutput()
 			if err != nil && !strings.Contains(strings.ToLower(string(out)), "already connected") {
 				errs = append(errs, fmt.Errorf("nvme connect %s at %s: %w (%s)", nqn, net.JoinHostPort(a.ip, a.port), err, strings.TrimSpace(string(out))))
@@ -281,8 +291,8 @@ func (m *LinuxMounter) ConnectTarget(ctx context.Context, publishCtx map[string]
 }
 
 // iscsiLogin discovers iqn at portal and logs in through iface.
-func iscsiLogin(ctx context.Context, portal, iqn, iface string) error {
-	if err := iscsiDiscover(ctx, portal, iqn, iface); err != nil {
+func iscsiLogin(ctx context.Context, portal, iqn, iface string, auth chap.Credentials) error {
+	if err := iscsiDiscover(ctx, portal, iqn, iface, auth); err != nil {
 		return err
 	}
 	// Ignore error if already logged in (exit code 15).
@@ -296,7 +306,7 @@ func iscsiLogin(ctx context.Context, portal, iqn, iface string) error {
 // iscsiDiscover discovers the portal's targets and makes sure iqn's record there won't log in
 // at boot, under the portal's lock. -o new only adds records: the default also rewrites the
 // existing ones (other volumes' records, which their logins read, and their node.startup).
-func iscsiDiscover(ctx context.Context, portal, iqn, iface string) error {
+func iscsiDiscover(ctx context.Context, portal, iqn, iface string, auth chap.Credentials) error {
 	defer lockISCSIPortal(portal)()
 	if out, err := iscsiadm(ctx, "-m", "discovery", "-t", "sendtargets", "-p", portal, "-I", iface, "-o", "new").CombinedOutput(); err != nil {
 		return fmt.Errorf("iscsiadm discovery %s: %w (%s)", portal, err, strings.TrimSpace(string(out)))
@@ -306,6 +316,30 @@ func iscsiDiscover(ctx context.Context, portal, iqn, iface string) error {
 	if out, err := iscsiadm(ctx, "-m", "node", "-T", iqn, "-p", portal, "-I", iface, "-o", "update",
 		"-n", "node.startup", "-v", "manual").CombinedOutput(); err != nil {
 		return fmt.Errorf("iscsiadm set node.startup for %s at %s: %w (%s)", iqn, portal, err, strings.TrimSpace(string(out)))
+	}
+	return iscsiSetAuth(ctx, portal, iqn, iface, auth)
+}
+
+// iscsiSetAuth writes the node record's CHAP settings (under the portal's lock, like every
+// record update): always, so that a record from before a change (CHAP turned on or off)
+// doesn't keep the old ones. iscsiadm takes the secrets as
+// arguments; only root on the node can read another process's arguments from a host-PID pod.
+func iscsiSetAuth(ctx context.Context, portal, iqn, iface string, auth chap.Credentials) error {
+	settings := [][2]string{{"node.session.auth.authmethod", "None"}}
+	if auth.User != "" {
+		settings = [][2]string{{"node.session.auth.authmethod", "CHAP"},
+			{"node.session.auth.username", auth.User}, {"node.session.auth.password", auth.Secret}}
+		if auth.MutualUser != "" {
+			settings = append(settings, [2]string{"node.session.auth.username_in", auth.MutualUser},
+				[2]string{"node.session.auth.password_in", auth.MutualSecret})
+		}
+	}
+	for _, kv := range settings {
+		if out, err := iscsiadm(ctx, "-m", "node", "-T", iqn, "-p", portal, "-I", iface, "-o", "update",
+			"-n", kv[0], "-v", kv[1]).CombinedOutput(); err != nil {
+			// Never the value: it may be a secret.
+			return fmt.Errorf("iscsiadm set %s for %s at %s: %w (%s)", kv[0], iqn, portal, err, strings.TrimSpace(string(out)))
+		}
 	}
 	return nil
 }

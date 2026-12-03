@@ -30,6 +30,7 @@ import (
 	"github.com/velocor/velocor/internal/dataplane"
 	"github.com/velocor/velocor/internal/hardware"
 	"github.com/velocor/velocor/internal/kernel"
+	"github.com/velocor/velocor/internal/secrets"
 	"github.com/velocor/velocor/internal/store"
 )
 
@@ -56,6 +57,9 @@ type Plane struct {
 	// MetadataGrowAt is how full (percent) a thin pool's metadata gets before GrowMetadata
 	// doubles it.
 	MetadataGrowAt float64
+	// Secrets opens initiator groups' credentials for the targets; without it, exports whose
+	// initiators must authenticate fail (and those without credentials work as ever).
+	Secrets *secrets.Box
 	// StateDir, if set, keeps the scrubs started (scrubs.json) across velod restarts; md itself
 	// keeps only its last action. A directory cleared at boot (/run/velocor), as md's is.
 	StateDir string

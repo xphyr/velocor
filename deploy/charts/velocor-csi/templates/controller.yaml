@@ -14,12 +14,18 @@ spec:
       app: velocor-csi-controller
   template:
     metadata:
-      {{- with include (print $.Template.BasePath "/secret.yaml") . | trim }}
+      {{- $auth := include (print $.Template.BasePath "/secret.yaml") . | trim }}
+      {{- if or $auth .Values.chap.enabled }}
       annotations:
         # The credentials are environment variables, read only at start: a change must restart the
-        # pod. Covers the secret this chart makes, not auth.existingSecret. (The node pods don't
-        # use the credentials.)
+        # pod. Covers the secrets this chart makes, not auth.existingSecret or chap.existingSecret.
+        # (The node pods don't use the API credentials.)
+        {{- with $auth }}
         checksum/auth: {{ . | sha256sum }}
+        {{- end }}
+        {{- if .Values.chap.enabled }}
+        checksum/chap: {{ include "velocor-csi.chapChecksum" . }}
+        {{- end }}
       {{- end }}
       labels:
         app: velocor-csi-controller
@@ -56,6 +62,10 @@ spec:
           envFrom:
             - secretRef:
                 name: {{ include "velocor-csi.secretName" . }}
+            {{- if .Values.chap.enabled }}
+            - secretRef:
+                name: {{ include "velocor-csi.chapSecretName" . }}
+            {{- end }}
           {{- if or .Values.auth.portalOverride .Values.defaultPortals }}
           env:
             {{- if .Values.auth.portalOverride }}

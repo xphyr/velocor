@@ -132,9 +132,20 @@ type NVMeExport struct {
 	UUID   string
 	Device string // the volume's wrapper
 	Hosts  []string
+	// HostKeys are the DH-HMAC-CHAP keys of the hosts in Hosts that must authenticate; a host
+	// without keys connects by its NQN alone. nvmet keeps them on its host objects, which every
+	// subsystem allowing the host shares.
+	HostKeys map[string]NVMeHostKeys
 	// AllowAnyHost lets every host connect (Hosts is then ignored).
 	AllowAnyHost bool
 	Ports        []int
+}
+
+// NVMeHostKeys are a host's DH-HMAC-CHAP keys in DHHC-1 form: its own, and the controller's,
+// with which nvmet proves itself back (bidirectional; may be empty).
+type NVMeHostKeys struct {
+	Key     string
+	CtrlKey string
 }
 
 // EnsureNVMeExport creates or updates an export: only the listed hosts may connect, on the
@@ -169,6 +180,9 @@ func (p *Plane) EnsureNVMeExport(e NVMeExport) error {
 	// Hosts: global objects, linked into the subsystem's allowed list.
 	for _, h := range hosts {
 		if err := mkdir(p.configfs("nvmet", "hosts", h)); err != nil {
+			return err
+		}
+		if err := p.setNVMeHostKeys(h, e.HostKeys[h]); err != nil {
 			return err
 		}
 		if err := symlink(p.configfs("nvmet", "hosts", h), filepath.Join(sub, "allowed_hosts", h)); err != nil {
@@ -222,6 +236,32 @@ func (p *Plane) EnsureNVMeExport(e NVMeExport) error {
 			if err := os.Remove(link); err != nil {
 				return err
 			}
+		}
+	}
+	return nil
+}
+
+// setNVMeHostKeys sets or clears a host's DH-HMAC-CHAP keys. The keys apply from the host's
+// next authentication; hosts already connected stay connected.
+func (p *Plane) setNVMeHostKeys(host string, k NVMeHostKeys) error {
+	dir := p.configfs("nvmet", "hosts", host)
+	for _, kv := range [][2]string{{"dhchap_key", k.Key}, {"dhchap_ctrl_key", k.CtrlKey}} {
+		f := filepath.Join(dir, kv[0])
+		if _, err := os.Stat(f); err != nil {
+			if kv[1] == "" {
+				continue // a kernel without in-band authentication: nothing to clear
+			}
+			return fmt.Errorf("NVMe host %s: this kernel's nvmet can't authenticate hosts (no %s)", host, kv[0])
+		}
+		if readAttr(f) == kv[1] {
+			continue
+		}
+		v := kv[1]
+		if v == "" {
+			v = "\x00" // an empty string clears the key; an empty write would never reach nvmet
+		}
+		if err := os.WriteFile(f, []byte(v), 0o600); err != nil {
+			return fmt.Errorf("NVMe host %s, %s: %w", host, kv[0], err)
 		}
 	}
 	return nil
@@ -291,8 +331,20 @@ type ISCSIExport struct {
 	Device     string // the volume's wrapper
 	Portals    []string
 	Initiators []string // initiator IQNs allowed to log in
+	// CHAP holds the credentials of the initiators that must pass CHAP to log in; the others get
+	// in by name. LIO checks them per initiator (each ACL's own authentication attribute).
+	CHAP map[string]ISCSICHAP
 	// AnyInitiator lets every initiator log in (Initiators is then ignored).
 	AnyInitiator bool
+}
+
+// ISCSICHAP are an initiator's CHAP credentials, and the target's own for mutual CHAP (may be
+// empty).
+type ISCSICHAP struct {
+	User         string
+	Secret       string
+	MutualUser   string
+	MutualSecret string
 }
 
 func (p *Plane) lio(parts ...string) string {
@@ -383,6 +435,9 @@ func (p *Plane) EnsureISCSIExport(e ISCSIExport) error {
 		if err := symlink(lun, filepath.Join(acl, "lun_0", "lun")); err != nil {
 			return err
 		}
+		if err := setACLAuth(acl, e.CHAP[ini]); err != nil {
+			return fmt.Errorf("initiator %s: %w", ini, err)
+		}
 	}
 	for _, ini := range dirNames(filepath.Join(tpg, "acls")) {
 		if !slices.Contains(initiators, ini) {
@@ -392,6 +447,39 @@ func (p *Plane) EnsureISCSIExport(e ISCSIExport) error {
 		}
 	}
 	return writeAttr(filepath.Join(tpg, "enable"), "1")
+}
+
+// setACLAuth sets an ACL's CHAP credentials and whether it must authenticate. Credentials are
+// written before authentication is required, and authentication is dropped before they are
+// cleared, so no login meets a half-set ACL. Sessions already logged in are kept.
+func setACLAuth(acl string, c ISCSICHAP) error {
+	required := c.User != ""
+	if !required {
+		if err := writeAttr(filepath.Join(acl, "attrib", "authentication"), "0"); err != nil {
+			return err
+		}
+	}
+	for _, kv := range [][2]string{{"userid", c.User}, {"password", c.Secret}, {"userid_mutual", c.MutualUser}, {"password_mutual", c.MutualSecret}} {
+		f := filepath.Join(acl, "auth", kv[0])
+		cur := readAttr(f)
+		if cur == "NULL" { // what a cleared one reads back as
+			cur = ""
+		}
+		if cur == kv[1] {
+			continue
+		}
+		v := kv[1]
+		if v == "" {
+			v = "NULL" // LIO's way to clear one
+		}
+		if err := os.WriteFile(f, []byte(v), 0o600); err != nil {
+			return fmt.Errorf("%s: %w", f, err)
+		}
+	}
+	if required {
+		return writeAttr(filepath.Join(acl, "attrib", "authentication"), "1")
+	}
+	return nil
 }
 
 func removeACL(acl string) error {

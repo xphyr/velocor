@@ -22,6 +22,7 @@ import (
 	"github.com/velocor/velocor/internal/meta"
 	"github.com/velocor/velocor/internal/monitoring"
 	"github.com/velocor/velocor/internal/reconciler"
+	"github.com/velocor/velocor/internal/secrets"
 	"github.com/velocor/velocor/internal/server"
 	"github.com/velocor/velocor/internal/store"
 	"github.com/velocor/velocor/internal/version"
@@ -124,6 +125,14 @@ func main() {
 		logger.Warn("state directory not created", "path", *runDir, "err", err)
 	}
 	dp.StateDir = *runDir
+	// Initiator groups' secrets are sealed with a key beside the database, never in it, so
+	// configuration backups hold none in a usable form (internal/secrets).
+	box, err := secrets.Open(filepath.Join(filepath.Dir(*dbPath), "secrets.key"))
+	if err != nil {
+		logger.Error("failed to open the secret key", "err", err)
+		os.Exit(1)
+	}
+	dp.Secrets = box
 	if err := dp.LoadState(); err != nil {
 		logger.Warn("kernel data plane state not loaded", "err", err)
 	}
@@ -167,6 +176,7 @@ func main() {
 		server.WithInsecureHTTP(*insecureHTTP),
 		server.WithBackups(backups, stop),
 		server.WithMetaDevice(metaDev), // velod exits; systemd starts it on the restored database
+		server.WithSecrets(box),
 		server.WithBootstrapPasswordFile(filepath.Join(filepath.Dir(*dbPath), "initial-admin-password")))
 	httpServer := &http.Server{
 		Addr:              *listenAddr,

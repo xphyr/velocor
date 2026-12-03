@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/velocor/velocor/internal/chap"
 	"github.com/velocor/velocor/internal/store"
 )
 
@@ -115,6 +116,9 @@ type VelocorClient interface {
 	CreateHost(ctx context.Context, name, hostNQN, initiatorIQN, ip string) (*store.Host, error)
 	ListInitiatorGroups(ctx context.Context) ([]*store.InitiatorGroup, error)
 	CreateInitiatorGroup(ctx context.Context, name string, hostIDs []string) (*store.InitiatorGroup, error)
+	// SetInitiatorGroupCredentials replaces a group's credentials (empty parts turn them off)
+	// and its credentials tag.
+	SetInitiatorGroupCredentials(ctx context.Context, id string, c chap.Credentials, tag string) error
 	ListExports(ctx context.Context) ([]*store.Export, error)
 	ListVolumeExports(ctx context.Context, volumeID string) ([]*store.Export, error)
 	CreateExport(ctx context.Context, req CreateExportRequest) (*store.Export, error)
@@ -393,6 +397,18 @@ func (c *HTTPClient) CreateInitiatorGroup(ctx context.Context, name string, host
 		"host_ids": hostIDs,
 	}, &resp)
 	return resp.InitiatorGroup, err
+}
+
+func (c *HTTPClient) SetInitiatorGroupCredentials(ctx context.Context, id string, cr chap.Credentials, tag string) error {
+	return c.doJSON(ctx, http.MethodPatch, "/api/v1/initiator-groups/"+url.PathEscape(id), map[string]any{
+		"chap_user":            cr.User,
+		"chap_secret":          cr.Secret,
+		"mutual_chap_user":     cr.MutualUser,
+		"mutual_chap_secret":   cr.MutualSecret,
+		"nvme_dhchap_key":      cr.NVMeKey,
+		"nvme_dhchap_ctrl_key": cr.NVMeCtrlKey,
+		"credentials_tag":      tag,
+	}, nil)
 }
 
 func (c *HTTPClient) ListExports(ctx context.Context) ([]*store.Export, error) {

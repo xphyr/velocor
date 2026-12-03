@@ -15,6 +15,7 @@ import (
 	"sync"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
+	"github.com/velocor/velocor/internal/chap"
 	"github.com/velocor/velocor/internal/store"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -35,8 +36,10 @@ type ControllerServer struct {
 	// defaultPortals is used for volumes whose StorageClass sets no "portals" parameter
 	// (--default-portals; names or IDs, either protocol).
 	defaultPortals string
-	mu             sync.Mutex // guards defaultPortals
+	mu             sync.Mutex // guards defaultPortals and auth
 	locks          keyLocks   // serializes calls per volume, name and node (locks.go)
+	// auth: the credentials nodes log in with (credentials.go); none unless CHAP is enabled.
+	auth chap.Credentials
 }
 
 // NewControllerServer creates a CSI ControllerServer.
@@ -764,7 +767,7 @@ func (s *ControllerServer) ensureNodeInitiatorGroup(ctx context.Context, nodeID 
 	}
 	for _, g := range igs {
 		if g.Name == groupName {
-			return g.ID, nil
+			return g.ID, s.ensureGroupAuth(ctx, nodeID, g)
 		}
 	}
 
@@ -792,7 +795,7 @@ func (s *ControllerServer) ensureNodeInitiatorGroup(ctx context.Context, nodeID 
 	if err != nil {
 		return "", err
 	}
-	return ig.ID, nil
+	return ig.ID, s.ensureGroupAuth(ctx, nodeID, ig)
 }
 
 func nodeHostNQN(nodeID string) string {
@@ -941,6 +944,9 @@ func paginate(total int, startingToken string, maxEntries int32) (int, int, stri
 func mapAPIError(err error) error {
 	if err == nil {
 		return nil
+	}
+	if _, ok := status.FromError(err); ok {
+		return err // already a gRPC status
 	}
 	if IsNotFound(err) {
 		return status.Error(codes.NotFound, err.Error())

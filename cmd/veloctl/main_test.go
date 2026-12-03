@@ -13,6 +13,7 @@ import (
 	"github.com/velocor/velocor/internal/auth"
 	"github.com/velocor/velocor/internal/dataplane"
 	"github.com/velocor/velocor/internal/dataplane/planetest"
+	"github.com/velocor/velocor/internal/secrets"
 	"github.com/velocor/velocor/internal/server"
 	"github.com/velocor/velocor/internal/store"
 )
@@ -40,7 +41,11 @@ func newFixture(t *testing.T) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ts := httptest.NewServer(server.New(st, fake, nil, authMgr, nil, nil).Handler())
+	box, err := secrets.New(make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(server.New(st, fake, nil, authMgr, nil, nil, server.WithSecrets(box)).Handler())
 	t.Cleanup(ts.Close)
 
 	ctx := context.Background()
@@ -145,6 +150,47 @@ func TestInitiatorGroupUpdateSendsOnlyGivenLists(t *testing.T) {
 	}
 	if err := f.run(t, "initiator-group", "update", "ig1"); err == nil {
 		t.Fatalf("update with no lists must be refused")
+	}
+}
+
+// Credentials come from files, never arguments; each part can be turned off on its own.
+func TestInitiatorGroupCredentialFlags(t *testing.T) {
+	f := newFixture(t)
+	signedIn(t, f)
+	dir := t.TempDir()
+	write := func(name, v string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(v+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	secret := write("chap", "chap-secret-123")
+	mutual := write("mutual", "target-secret-1")
+	key := write("key", "DHHC-1:00:AjWCKJ6y/KNoAHgUo80I+QifPQ+r9p13MXA8LUuO5DWxNp4t:")
+	if err := f.run(t, "initiator-group", "update", "ig1", "--chap-user", "u", "--chap-secret-file", secret,
+		"--mutual-chap-user", "tgt", "--mutual-chap-secret-file", mutual, "--nvme-key-file", key); err != nil {
+		t.Fatal(err)
+	}
+	g, _ := f.st.GetInitiatorGroup("ig1")
+	if g.CHAPUser != "u" || g.MutualCHAPUser != "tgt" || !g.NVMeAuth || g.CHAPSecretEncrypted == nil || len(g.HostNQNs) == 0 {
+		t.Fatalf("credentials not set (or members changed): %+v", g)
+	}
+	if err := f.run(t, "initiator-group", "update", "ig1", "--no-chap"); err != nil {
+		t.Fatal(err)
+	}
+	if g, _ = f.st.GetInitiatorGroup("ig1"); g.CHAPUser != "" || !g.NVMeAuth {
+		t.Fatalf("--no-chap: %+v", g)
+	}
+	for _, args := range [][]string{
+		{"--chap-user", "u"}, // no secret file
+		{"--mutual-chap-user", "t", "--mutual-chap-secret-file", mutual},
+		{"--no-chap", "--chap-user", "u", "--chap-secret-file", secret},
+		{"--nvme-ctrl-key-file", key},
+	} {
+		if err := f.run(t, append([]string{"initiator-group", "update", "ig1"}, args...)...); err == nil {
+			t.Errorf("%v accepted", args)
+		}
 	}
 }
 

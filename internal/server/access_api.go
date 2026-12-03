@@ -130,6 +130,7 @@ func (s *Server) handleUpdateInitiatorGroup(w http.ResponseWriter, r *http.Reque
 		HostNQNs      *[]string `json:"host_nqns"`
 		InitiatorIQNs *[]string `json:"initiator_iqns"`
 		AllowedCIDRs  *[]string `json:"allowed_cidrs"`
+		credentialsRequest
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, err)
@@ -151,7 +152,7 @@ func (s *Server) handleUpdateInitiatorGroup(w http.ResponseWriter, r *http.Reque
 		writeError(w, err)
 		return
 	}
-	apply := func(g *store.InitiatorGroup) {
+	members := func(g *store.InitiatorGroup) {
 		set := func(dst *[]string, v *[]string) {
 			if v != nil {
 				clean := make([]string, 0, len(*v))
@@ -169,9 +170,17 @@ func (s *Server) handleUpdateInitiatorGroup(w http.ResponseWriter, r *http.Reque
 		set(&g.AllowedCIDRs, req.AllowedCIDRs)
 	}
 
-	// Pre-flight every dependent export against the proposed membership.
+	// Pre-flight every dependent export against the proposed membership and credentials.
 	proposed := *current
-	apply(&proposed)
+	members(&proposed)
+	if err := s.applyCredentials(&proposed, req.credentialsRequest); err != nil {
+		writeError(w, err)
+		return
+	}
+	if err := s.checkNVMeHosts(&proposed); err != nil {
+		writeError(w, err)
+		return
+	}
 	exports, err := s.store.ListExports("", "")
 	if err != nil {
 		writeError(w, err)
@@ -185,7 +194,7 @@ func (s *Server) handleUpdateInitiatorGroup(w http.ResponseWriter, r *http.Reque
 		dependents = append(dependents, e)
 		acl, err := s.resolveWithOverride(e.InitiatorGroupIDs, &proposed)
 		if err != nil {
-			writeError(w, err)
+			writeError(w, fmt.Errorf("%w: export %s: %v", store.ErrInvalidArgument, e.Name, err))
 			return
 		}
 		if err := dataplane.CheckACL(e, acl); err != nil {
@@ -194,8 +203,19 @@ func (s *Server) handleUpdateInitiatorGroup(w http.ResponseWriter, r *http.Reque
 		}
 	}
 
+	// Credentials as pre-flighted (sealing again would only change the nonce).
 	updated, err := s.store.MutateInitiatorGroup(id, func(g *store.InitiatorGroup) error {
-		apply(g)
+		members(g)
+		if req.iscsi() {
+			g.CHAPUser, g.CHAPSecretEncrypted = proposed.CHAPUser, proposed.CHAPSecretEncrypted
+			g.MutualCHAPUser, g.MutualCHAPSecretEncrypted = proposed.MutualCHAPUser, proposed.MutualCHAPSecretEncrypted
+		}
+		if req.nvme() {
+			g.NVMeAuth, g.NVMeKeyEncrypted, g.NVMeCtrlKeyEncrypted = proposed.NVMeAuth, proposed.NVMeKeyEncrypted, proposed.NVMeCtrlKeyEncrypted
+		}
+		if req.CredentialsTag != nil {
+			g.CredentialsTag = proposed.CredentialsTag
+		}
 		return nil
 	})
 	if err != nil {
@@ -223,7 +243,7 @@ func (s *Server) handleUpdateInitiatorGroup(w http.ResponseWriter, r *http.Reque
 		writeError(w, fmt.Errorf("initiator group saved, but applying it failed for: %s", strings.Join(failed, "; ")))
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"initiator_group": updated, "exports_updated": len(dependents)})
+	writeJSON(w, http.StatusOK, map[string]any{"initiator_group": groupView(updated), "exports_updated": len(dependents)})
 }
 
 // resolveWithOverride resolves an ACL as if group override had already been saved.
@@ -242,10 +262,7 @@ func (s *Server) resolveWithOverride(groupIDs []string, override *store.Initiato
 	if err != nil {
 		return acl, err
 	}
-	acl.HostNQNs = append(acl.HostNQNs, extra.HostNQNs...)
-	acl.IQNs = append(acl.IQNs, extra.IQNs...)
-	acl.CIDRs = append(acl.CIDRs, extra.CIDRs...)
-	return acl, nil
+	return acl, acl.Merge(extra)
 }
 
 // handleVolumeUsage reports how much of a volume is actually allocated in its pool.

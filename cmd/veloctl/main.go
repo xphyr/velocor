@@ -1469,6 +1469,95 @@ func runHost(cfg *cliConfig, args []string) error {
 	}
 }
 
+// credentialFlags are an initiator group's optional authentication settings. Secrets are read
+// from files ("-" for standard input), never taken as arguments, which other users can see.
+type credentialFlags struct {
+	chapUser, chapSecretFile, mutualUser, mutualSecretFile, nvmeKeyFile, nvmeCtrlKeyFile *string
+	noCHAP, noNVMe                                                                       *bool
+}
+
+func addCredentialFlags(fs *flag.FlagSet) *credentialFlags {
+	return &credentialFlags{
+		chapUser:         fs.String("chap-user", "", "iSCSI: initiators must pass CHAP as this user (with --chap-secret-file)"),
+		chapSecretFile:   fs.String("chap-secret-file", "", "File holding the CHAP secret, 12 to 255 characters (- for standard input)"),
+		mutualUser:       fs.String("mutual-chap-user", "", "iSCSI: mutual CHAP, the appliance proves itself as this user (with --mutual-chap-secret-file)"),
+		mutualSecretFile: fs.String("mutual-chap-secret-file", "", "File holding the appliance's CHAP secret (- for standard input)"),
+		nvmeKeyFile:      fs.String("nvme-key-file", "", "NVMe-oF: file holding the hosts' DH-HMAC-CHAP key, DHHC-1:... (nvme gen-dhchap-key)"),
+		nvmeCtrlKeyFile:  fs.String("nvme-ctrl-key-file", "", "NVMe-oF: file holding the appliance's key, for bidirectional authentication"),
+		noCHAP:           fs.Bool("no-chap", false, "Turn iSCSI CHAP off: initiators log in by name"),
+		noNVMe:           fs.Bool("no-nvme-auth", false, "Turn NVMe-oF authentication off: hosts connect by NQN"),
+	}
+}
+
+// add puts the authentication settings given on the command line into an API request body.
+func (c *credentialFlags) add(fs *flag.FlagSet, body map[string]any) error {
+	given := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
+	stdin := 0
+	read := func(flagName, path string) (string, error) {
+		if path == "" {
+			return "", fmt.Errorf("--%s is required here", flagName)
+		}
+		var b []byte
+		var err error
+		if path == "-" {
+			if stdin++; stdin > 1 {
+				return "", fmt.Errorf("only one secret can come from standard input")
+			}
+			b, err = io.ReadAll(os.Stdin)
+		} else {
+			b, err = os.ReadFile(path)
+		}
+		if err != nil {
+			return "", fmt.Errorf("--%s: %w", flagName, err)
+		}
+		return strings.TrimRight(string(b), "\r\n"), nil
+	}
+	switch {
+	case *c.noCHAP && (given["chap-user"] || given["mutual-chap-user"]):
+		return fmt.Errorf("--no-chap goes without --chap-user and --mutual-chap-user")
+	case *c.noCHAP:
+		body["chap_user"] = ""
+	case given["mutual-chap-user"] && !given["chap-user"]:
+		return fmt.Errorf("--mutual-chap-user needs --chap-user too")
+	case given["chap-user"]:
+		secret, err := read("chap-secret-file", *c.chapSecretFile)
+		if err != nil {
+			return err
+		}
+		body["chap_user"], body["chap_secret"] = *c.chapUser, secret
+		if given["mutual-chap-user"] {
+			mutual, err := read("mutual-chap-secret-file", *c.mutualSecretFile)
+			if err != nil {
+				return err
+			}
+			body["mutual_chap_user"], body["mutual_chap_secret"] = *c.mutualUser, mutual
+		}
+	}
+	switch {
+	case *c.noNVMe && (given["nvme-key-file"] || given["nvme-ctrl-key-file"]):
+		return fmt.Errorf("--no-nvme-auth goes without the key files")
+	case *c.noNVMe:
+		body["nvme_dhchap_key"] = ""
+	case given["nvme-ctrl-key-file"] && !given["nvme-key-file"]:
+		return fmt.Errorf("--nvme-ctrl-key-file needs --nvme-key-file too")
+	case given["nvme-key-file"]:
+		key, err := read("nvme-key-file", *c.nvmeKeyFile)
+		if err != nil {
+			return err
+		}
+		body["nvme_dhchap_key"] = key
+		if given["nvme-ctrl-key-file"] {
+			ctrl, err := read("nvme-ctrl-key-file", *c.nvmeCtrlKeyFile)
+			if err != nil {
+				return err
+			}
+			body["nvme_dhchap_ctrl_key"] = ctrl
+		}
+	}
+	return nil
+}
+
 func runInitiatorGroup(cfg *cliConfig, args []string) error {
 	if len(args) == 0 {
 		return fmt.Errorf("subcommand required: list | create | update | delete")
@@ -1480,17 +1569,25 @@ func runInitiatorGroup(cfg *cliConfig, args []string) error {
 		nqns := fs.String("nqns", "", "Comma-separated NVMe-oF host NQNs (replaces the current list)")
 		iqns := fs.String("iqns", "", "Comma-separated iSCSI initiator IQNs (replaces the current list)")
 		cidrs := fs.String("cidrs", "", "Comma-separated iSCSI source CIDRs (replaces the current list)")
+		creds := addCredentialFlags(fs)
 		id, err := parseWithID(fs, args[1:])
 		if err != nil {
-			return fmt.Errorf("usage: veloctl initiator-group update <id> [--host-ids ...] [--nqns ...] [--iqns ...] [--cidrs ...]")
+			return fmt.Errorf("usage: veloctl initiator-group update <id> [--host-ids ...] [--nqns ...] [--iqns ...] [--cidrs ...] [authentication flags]")
 		}
 		// Only lists that were given are sent, so the others are left as they are.
 		body := map[string]any{}
 		fields := map[string]string{"host-ids": "host_ids", "nqns": "host_nqns", "iqns": "initiator_iqns", "cidrs": "allowed_cidrs"}
 		values := map[string]*string{"host-ids": hostIDs, "nqns": nqns, "iqns": iqns, "cidrs": cidrs}
-		fs.Visit(func(f *flag.Flag) { body[fields[f.Name]] = splitList(*values[f.Name]) })
+		fs.Visit(func(f *flag.Flag) {
+			if field, ok := fields[f.Name]; ok {
+				body[field] = splitList(*values[f.Name])
+			}
+		})
+		if err := creds.add(fs, body); err != nil {
+			return err
+		}
 		if len(body) == 0 {
-			return fmt.Errorf("nothing to change: give at least one of --host-ids, --nqns, --iqns, --cidrs")
+			return fmt.Errorf("nothing to change: give at least one of --host-ids, --nqns, --iqns, --cidrs, or an authentication flag")
 		}
 		resp, err := cfg.request("PATCH", "/api/v1/initiator-groups/"+url.PathEscape(id), body)
 		if err != nil {
@@ -1516,6 +1613,7 @@ func runInitiatorGroup(cfg *cliConfig, args []string) error {
 		nqns := fs.String("nqns", "", "Comma-separated NVMe-oF Host NQNs")
 		iqns := fs.String("iqns", "", "Comma-separated iSCSI Initiator IQNs")
 		cidrs := fs.String("cidrs", "", "Comma-separated iSCSI source CIDRs")
+		creds := addCredentialFlags(fs)
 		_ = fs.Parse(args[1:])
 		if *name == "" {
 			return fmt.Errorf("--name is required")
@@ -1530,13 +1628,17 @@ func runInitiatorGroup(cfg *cliConfig, args []string) error {
 		if *iqns != "" {
 			iqnList = strings.Split(*iqns, ",")
 		}
-		resp, err := cfg.request("POST", "/api/v1/initiator-groups", map[string]any{
+		body := map[string]any{
 			"name":           *name,
 			"host_ids":       hostIDList,
 			"host_nqns":      nqnList,
 			"initiator_iqns": iqnList,
 			"allowed_cidrs":  splitList(*cidrs),
-		})
+		}
+		if err := creds.add(fs, body); err != nil {
+			return err
+		}
+		resp, err := cfg.request("POST", "/api/v1/initiator-groups", body)
 		if err != nil {
 			return err
 		}

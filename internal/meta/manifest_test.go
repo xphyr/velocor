@@ -106,7 +106,8 @@ func TestBuildCollectsOnlyThePool(t *testing.T) {
 	must(st.CreateHost(&store.Host{ID: "h1", Name: "h1", HostNQN: "nqn.h1"}))
 	must(st.CreateHost(&store.Host{ID: "h2", Name: "h2", HostNQN: "nqn.h2"}))
 	must(st.CreateInitiatorGroup(&store.InitiatorGroup{ID: "g1", Name: "g1", HostIDs: []string{"h1"},
-		CHAPUser: "u", CHAPSecretEncrypted: []byte("SECRET-1"), MutualCHAPSecretEncrypted: []byte("SECRET-2")}))
+		CHAPUser: "u", CHAPSecretEncrypted: []byte("SECRET-1"), MutualCHAPSecretEncrypted: []byte("SECRET-2"),
+		NVMeAuth: true, NVMeKeyEncrypted: []byte("SECRET-3"), NVMeCtrlKeyEncrypted: []byte("SECRET-4")}))
 	must(st.CreatePortal(&store.Portal{ID: "pt1", Name: "pt1", Protocol: store.ExportProtocolNVMeoFTCP, IPAddress: "10.0.0.1", Port: 4420}))
 	must(st.CreatePortal(&store.Portal{ID: "pt2", Name: "pt2", Protocol: store.ExportProtocolNVMeoFTCP, IPAddress: "10.0.0.2", Port: 4420}))
 	must(st.CreateExport(&store.Export{ID: "e1", Name: "e1", VolumeID: "v1", Protocol: store.ExportProtocolNVMeoFTCP,
@@ -127,9 +128,12 @@ func TestBuildCollectsOnlyThePool(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, secret := range []string{"password", "token", "jwt", "secret_encrypted\":\"", "U0VDUkVU"} {
+	for _, secret := range []string{"password", "token", "jwt", "_encrypted\":\"", "U0VDUkVU"} {
 		if strings.Contains(strings.ToLower(string(img)), secret) {
 			t.Errorf("manifest mentions %q: no account data may be on the pool", secret)
 		}
+	}
+	if g := m.InitiatorGroup[0]; g.CHAPUser != "u" || !g.NVMeAuth || !g.MissingSecrets() {
+		t.Errorf("the copy must still say which credentials to set again: %+v", g)
 	}
 }

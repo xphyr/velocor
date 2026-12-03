@@ -380,12 +380,12 @@ type Disk struct {
 	IsBootDevice     bool            `json:"is_boot_device"`
 	// Unsupported says why Velocor can't use the disk (set by the hardware scan, e.g. an NVMe
 	// drive with several namespaces); such a disk is listed but can't be claimed.
-	Unsupported string `json:"unsupported,omitempty"`
-	Claimed          bool            `json:"claimed"`
-	PoolID           string          `json:"pool_id,omitempty"`
-	Handle           string          `json:"handle,omitempty"`
-	HealthStatus     HealthStatus    `json:"health_status"`
-	Smart            SmartHealth     `json:"smart"`
+	Unsupported  string       `json:"unsupported,omitempty"`
+	Claimed      bool         `json:"claimed"`
+	PoolID       string       `json:"pool_id,omitempty"`
+	Handle       string       `json:"handle,omitempty"`
+	HealthStatus HealthStatus `json:"health_status"`
+	Smart        SmartHealth  `json:"smart"`
 	// WriteCache is what the hardware reports (refreshed by every scan; the last known value is
 	// kept when a scan can't read it).
 	WriteCache WriteCacheState `json:"write_cache"`
@@ -600,19 +600,51 @@ type Host struct {
 	CreatedAt    time.Time `json:"created_at"`
 }
 
-// InitiatorGroup defines host ACLs (registered Host IDs, NVMe-oF Host NQNs, iSCSI Initiator IQNs, CIDRs, CHAP).
+// InitiatorGroup defines host ACLs (registered Host IDs, NVMe-oF Host NQNs, iSCSI Initiator IQNs,
+// CIDRs) and, optionally, the credentials its initiators must log in with.
+//
+// Authentication is optional: without credentials the group's initiators get in by name. With
+// them, iSCSI initiators must pass CHAP (CHAPUser; MutualCHAPUser makes the target prove itself
+// too) and NVMe hosts DH-HMAC-CHAP (NVMeAuth; a controller key makes it bidirectional). Secrets
+// are sealed with the appliance's key (internal/secrets), never returned by the API, and left out
+// of pool metadata copies: there the user names and NVMeAuth remain, so an import knows to ask
+// for them again.
 type InitiatorGroup struct {
-	ID                        string    `json:"id"`
-	Name                      string    `json:"name"`
-	HostIDs                   []string  `json:"host_ids,omitempty"`
-	HostNQNs                  []string  `json:"host_nqns,omitempty"`
-	InitiatorIQNs             []string  `json:"initiator_iqns,omitempty"`
-	AllowedCIDRs              []string  `json:"allowed_cidrs,omitempty"`
-	CHAPUser                  string    `json:"chap_user,omitempty"`
-	CHAPSecretEncrypted       []byte    `json:"chap_secret_encrypted,omitempty"`
-	MutualCHAPUser            string    `json:"mutual_chap_user,omitempty"`
-	MutualCHAPSecretEncrypted []byte    `json:"mutual_chap_secret_encrypted,omitempty"`
-	CreatedAt                 time.Time `json:"created_at"`
+	ID                        string   `json:"id"`
+	Name                      string   `json:"name"`
+	HostIDs                   []string `json:"host_ids,omitempty"`
+	HostNQNs                  []string `json:"host_nqns,omitempty"`
+	InitiatorIQNs             []string `json:"initiator_iqns,omitempty"`
+	AllowedCIDRs              []string `json:"allowed_cidrs,omitempty"`
+	CHAPUser                  string   `json:"chap_user,omitempty"`
+	CHAPSecretEncrypted       []byte   `json:"chap_secret_encrypted,omitempty"`
+	MutualCHAPUser            string   `json:"mutual_chap_user,omitempty"`
+	MutualCHAPSecretEncrypted []byte   `json:"mutual_chap_secret_encrypted,omitempty"`
+	NVMeAuth                  bool     `json:"nvme_auth,omitempty"`
+	NVMeKeyEncrypted          []byte   `json:"nvme_dhchap_key_encrypted,omitempty"`
+	NVMeCtrlKeyEncrypted      []byte   `json:"nvme_dhchap_ctrl_key_encrypted,omitempty"`
+	// CredentialsTag is an API client's own note of which credentials it set (the CSI driver:
+	// a keyed hash of its secrets), so it can tell a changed secret without reading one back.
+	CredentialsTag string    `json:"credentials_tag,omitempty"`
+	CreatedAt      time.Time `json:"created_at"`
+}
+
+// HasCredentials reports whether the group's initiators must authenticate.
+func (g *InitiatorGroup) HasCredentials() bool { return g.CHAPUser != "" || g.NVMeAuth }
+
+// MissingSecrets reports whether a credential is named without its secret (a group restored
+// from a pool's metadata copy).
+func (g *InitiatorGroup) MissingSecrets() bool {
+	return (g.CHAPUser != "" && g.CHAPSecretEncrypted == nil) ||
+		(g.MutualCHAPUser != "" && g.MutualCHAPSecretEncrypted == nil) ||
+		(g.NVMeAuth && g.NVMeKeyEncrypted == nil)
+}
+
+// StripSecrets drops the sealed secrets, keeping what says they were there.
+func (g *InitiatorGroup) StripSecrets() {
+	g.CHAPSecretEncrypted, g.MutualCHAPSecretEncrypted = nil, nil
+	g.NVMeKeyEncrypted, g.NVMeCtrlKeyEncrypted = nil, nil
+	g.CredentialsTag = "" // the credentials it noted must be set again
 }
 
 // Export maps a Volume's Device to an NVMe-oF Subsystem/Namespace or iSCSI Target/LUN.
