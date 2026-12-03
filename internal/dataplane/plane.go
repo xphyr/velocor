@@ -233,6 +233,9 @@ type ArrayMember struct {
 	// BadBlockBytes is the size of the member's bad blocks: ranges it couldn't read or
 	// rewrite, which the array serves from another copy, if any, from then on.
 	BadBlockBytes uint64
+	// WriteFailed: a write to the member failed and the array kept it rather than failing it
+	// (md: write_error or want_replacement): it should be replaced.
+	WriteFailed bool
 }
 
 // Rebuild is an array rebuilding onto a member (or another background process the backend

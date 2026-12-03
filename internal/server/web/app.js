@@ -625,11 +625,14 @@ function memberState(m) {
   const state = pill(m.state.toLowerCase(), MEMBER_KIND[m.state]);
   // md's bad-block log: ranges this disk couldn't read or rewrite, read from another copy since.
   const bad = m.bad_block_bytes > 0 && el("span", { class: "sub" }, `${humanSize(m.bad_block_bytes)} of bad blocks recorded`);
-  if (m.state !== "REBUILDING") return bad ? [state, bad] : state;
+  // A write to it failed; md kept it in the RAID but flagged it for replacement.
+  const replace = m.needs_replacement && el("span", { class: "sub" }, "a write failed: replace this disk");
+  const notes = [bad, replace].filter(Boolean);
+  if (m.state !== "REBUILDING") return notes.length ? [state, ...notes] : state;
   const pct = Math.min(m.rebuild_percent || 0, 100);
   const fill = el("div");
   fill.style.width = pct + "%";
-  return [state, el("span", { class: "sub" }, `${pct}% rebuilt`), el("div", { class: "bar", role: "img", "aria-label": `${pct} percent rebuilt` }, fill)];
+  return [state, ...notes, el("span", { class: "sub" }, `${pct}% rebuilt`), el("div", { class: "bar", role: "img", "aria-label": `${pct} percent rebuilt` }, fill)];
 }
 
 async function replaceDiskDialog(p, m) {

@@ -14,6 +14,7 @@ import (
 type badBlockPlane struct {
 	dataplane.Plane
 	memberBad  map[int]uint64 // slot -> bytes
+	writeFail  map[int]bool
 	unreadable uint64
 	lost       []dataplane.LostExtent
 	lostErr    error
@@ -28,6 +29,7 @@ func (b *badBlockPlane) Arrays(ctx context.Context) ([]dataplane.Array, error) {
 	for i := range as {
 		for slot := range as[i].Members {
 			as[i].Members[slot].BadBlockBytes = b.memberBad[slot]
+			as[i].Members[slot].WriteFailed = b.writeFail[slot]
 		}
 		as[i].UnreadableBytes = b.unreadable
 	}
@@ -63,6 +65,17 @@ func TestBadBlocksReported(t *testing.T) {
 		!strings.Contains(p.StatusMessage, "disk-b has 4.0 KiB of bad blocks") {
 		t.Fatalf("bad blocks on one copy: %s %q %+v", p.HealthStatus, p.StatusMessage, p.Members)
 	}
+	// A failed write the array kept the disk through: flagged on the member; the note stays
+	// the bad blocks' while it has some, and names the failed write once they're gone.
+	bp.writeFail = map[int]bool{1: true}
+	if p := pass(); !p.Members[1].NeedsReplacement || p.Members[0].NeedsReplacement || !strings.Contains(p.StatusMessage, "disk-b has 4.0 KiB of bad blocks") {
+		t.Fatalf("write failed with bad blocks: %q %+v", p.StatusMessage, p.Members)
+	}
+	bp.memberBad = nil
+	if p := pass(); p.HealthStatus != store.HealthStatusOnline || !p.Members[1].NeedsReplacement || !strings.Contains(p.StatusMessage, "a write to disk disk-b failed: replace it") {
+		t.Fatalf("write failed: %s %q %+v", p.HealthStatus, p.StatusMessage, p.Members)
+	}
+	bp.writeFail = nil
 	// On every copy, where the data plane can't say what it held: DEGRADED, saying so.
 	bp.memberBad, bp.unreadable, bp.lostErr = map[int]uint64{0: 4096, 1: 4096}, 4096, errors.New("thin_dump failed")
 	p = pass()

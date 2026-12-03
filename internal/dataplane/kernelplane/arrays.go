@@ -73,7 +73,8 @@ func (p *Plane) arrayOf(name string, st *kernel.ArrayStatus) dataplane.Array {
 		if m.Slot < 0 || m.Slot >= len(a.Members) || m.Has("faulty") {
 			continue // spares and failed members hold no slot
 		}
-		a.Members[m.Slot] = dataplane.ArrayMember{Name: p.diskHandle(m.Device), Configured: m.Has("in_sync"), BadBlockBytes: m.BadSectors() * 512}
+		a.Members[m.Slot] = dataplane.ArrayMember{Name: p.diskHandle(m.Device), Configured: m.Has("in_sync"), BadBlockBytes: m.BadSectors() * 512,
+			WriteFailed: m.Has("write_error") || m.Has("want_replacement")}
 		a.Discovered++
 		if st.SyncAction == "recover" && !m.Has("in_sync") {
 			pct := uint32(0)

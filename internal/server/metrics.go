@@ -249,6 +249,10 @@ func poolMetrics(m *metricSet, pools []*store.Pool, vols []*store.Volume) {
 				m.gauge("velocor_pool_member_bad_block_bytes", "Bad blocks recorded on a pool member (kernel data plane: md's bad-block log): ranges it couldn't read or rewrite, served from another copy if there is one.",
 					float64(mb.BadBlockBytes), "pool", p.Name, "slot", strconv.Itoa(mb.Slot), "disk", mb.DiskID)
 			}
+			if mb.DiskID != "" && (mb.State == store.MemberStateActive || mb.State == store.MemberStateRebuilding) {
+				m.gauge("velocor_pool_member_needs_replacement", "1 if a write to a pool member failed and the data plane kept it in the RAID (md: write_error): the disk should be replaced.",
+					b2f(mb.NeedsReplacement), "pool", p.Name, "slot", strconv.Itoa(mb.Slot), "disk", mb.DiskID)
+			}
 		}
 		for _, st := range []store.MemberState{store.MemberStateActive, store.MemberStateRebuilding, store.MemberStateFailed, store.MemberStateMissing} {
 			m.gauge("velocor_pool_members", hMembers, float64(states[st]), "pool", p.Name, "state", string(st))

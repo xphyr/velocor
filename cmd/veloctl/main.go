@@ -904,7 +904,11 @@ func runPool(cfg *cliConfig, args []string) error {
 			if n := uint64FromAny(m["bad_block_bytes"]); n > 0 {
 				bad = humanBytes(n)
 			}
-			fmt.Fprintf(tw, "%v\t%v\t%v\t%v\t%v\n", uint64FromAny(m["slot"]), strOrDash(m["disk_id"]), m["state"], rebuild, bad)
+			state := fmt.Sprintf("%v", m["state"])
+			if m["needs_replacement"] == true {
+				state += " (write failed: replace)"
+			}
+			fmt.Fprintf(tw, "%v\t%v\t%v\t%v\t%v\n", uint64FromAny(m["slot"]), strOrDash(m["disk_id"]), state, rebuild, bad)
 		}
 		if err := tw.Flush(); err != nil {
 			return err

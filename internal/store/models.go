@@ -45,6 +45,10 @@ type PoolMember struct {
 	// (kernel data plane: md's bad-block log): ranges it couldn't read or rewrite, which the
 	// pool serves from another copy, if it has one.
 	BadBlockBytes uint64 `json:"bad_block_bytes,omitempty"`
+	// NeedsReplacement: a write to the member failed and the data plane kept it in the RAID
+	// (md records the range as a bad block and flags the disk for replacement). It still serves
+	// I/O, so its State stays ACTIVE (or REBUILDING), but the disk should be replaced.
+	NeedsReplacement bool `json:"needs_replacement,omitempty"`
 }
 
 // LostExtent is a range of a pool's data that no disk can supply, and what held it.
