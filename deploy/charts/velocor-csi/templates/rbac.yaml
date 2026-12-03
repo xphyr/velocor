@@ -1,3 +1,6 @@
+{{- if not (has .Values.node.identity (list "host" "derived")) }}
+{{- fail (printf "node.identity must be host or derived, not %q" .Values.node.identity) }}
+{{- end }}
 {{- $sm := include "velocor-csi.snapshotMetadata" . | fromYaml }}
 apiVersion: v1
 kind: ServiceAccount
@@ -103,6 +106,93 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
   name: {{ printf "%s-node-scc-privileged" (include "velocor-csi.name" .) }}
+subjects:
+  - kind: ServiceAccount
+    name: velocor-csi-node
+    namespace: {{ .Release.Namespace }}
+{{- end }}
+{{- if eq .Values.node.identity "host" }}
+---
+# Real host identities: each node plugin writes its ConfigMap (velocor-node-<node>), owned by its
+# Node; the controller reads them. Only in the driver's namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ printf "%s-node-identity" (include "velocor-csi.name" .) }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "velocor-csi.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "list", "create", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ printf "%s-node-identity" (include "velocor-csi.name" .) }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "velocor-csi.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ printf "%s-node-identity" (include "velocor-csi.name" .) }}
+subjects:
+  - kind: ServiceAccount
+    name: velocor-csi-node
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ printf "%s-controller-node-identity" (include "velocor-csi.name" .) }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "velocor-csi.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ printf "%s-controller-node-identity" (include "velocor-csi.name" .) }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "velocor-csi.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ printf "%s-controller-node-identity" (include "velocor-csi.name" .) }}
+subjects:
+  - kind: ServiceAccount
+    name: velocor-csi-controller
+    namespace: {{ .Release.Namespace }}
+---
+# The node plugin reads its own Node, for the owner reference that removes its ConfigMap with it.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ printf "%s-node-role" (include "velocor-csi.name" .) }}
+  labels:
+    {{- include "velocor-csi.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ printf "%s-node-binding" (include "velocor-csi.name" .) }}
+  labels:
+    {{- include "velocor-csi.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ printf "%s-node-role" (include "velocor-csi.name" .) }}
 subjects:
   - kind: ServiceAccount
     name: velocor-csi-node

@@ -36,7 +36,8 @@ type VolumeStats struct {
 
 // Mounter abstracts Linux NVMe-oF/iSCSI target connection, formatting, mounting, and stats.
 type Mounter interface {
-	ConnectTarget(ctx context.Context, publishCtx map[string]string, hostNQN, initiatorIQN string) (string, error)
+	// ConnectTarget connects the volume as host id (the names its initiator group admits).
+	ConnectTarget(ctx context.Context, publishCtx map[string]string, id HostIdentity) (string, error)
 	DisconnectTarget(ctx context.Context, publishCtx map[string]string) error
 	// DisconnectVolume disconnects whatever this node still has of a volume, found by the
 	// volume ID in the target names: for an unstage that lost its stage metadata.
@@ -198,7 +199,7 @@ func targetAddrs(publishCtx map[string]string) ([]targetAddr, error) {
 	return out, nil
 }
 
-func (m *LinuxMounter) ConnectTarget(ctx context.Context, publishCtx map[string]string, hostNQN, initiatorIQN string) (string, error) {
+func (m *LinuxMounter) ConnectTarget(ctx context.Context, publishCtx map[string]string, id HostIdentity) (string, error) {
 	proto := normalizeProtocol(publishCtx["protocol"])
 	addrs, err := targetAddrs(publishCtx)
 	if err != nil {
@@ -226,7 +227,7 @@ func (m *LinuxMounter) ConnectTarget(ctx context.Context, publishCtx map[string]
 				return dev, nil
 			}
 		}
-		iface, err := iscsiIface(ctx, initiatorIQN)
+		iface, err := iscsiIface(ctx, id.InitiatorIQN)
 		if err != nil {
 			return "", err
 		}
@@ -264,8 +265,8 @@ func (m *LinuxMounter) ConnectTarget(ctx context.Context, publishCtx map[string]
 			// kernel's default ctrl_loss_tmo (600 s) pods got I/O errors during a 16-minute
 			// recovery.
 			args := []string{"connect", "-t", trtype, "-a", a.ip, "-s", a.port, "-n", nqn, "--ctrl-loss-tmo=-1", "--reconnect-delay=5"}
-			if hostNQN != "" {
-				args = append(args, "-q", hostNQN, "-I", deterministicHostID(hostNQN))
+			if id.HostNQN != "" {
+				args = append(args, "-q", id.HostNQN, "-I", id.HostID)
 			}
 			if m.Auth.NVMeKey != "" {
 				args = append(args, "--dhchap-secret", m.Auth.NVMeKey)

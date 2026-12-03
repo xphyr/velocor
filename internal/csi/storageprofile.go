@@ -1,21 +1,13 @@
 package csi
 
 import (
-	"bytes"
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log"
-	"net"
 	"net/http"
-	"os"
 	"time"
 )
-
-const serviceAccountDir = "/var/run/secrets/kubernetes.io/serviceaccount"
 
 // ApplyStorageProfiles merges spec into KubeVirt CDI's StorageProfile for each StorageClass.
 //
@@ -60,56 +52,4 @@ func applyStorageProfiles(ctx context.Context, k *kubeClient, classes []string, 
 		log.Printf("StorageProfile %s: applied %s", class, spec)
 	}
 	return nil
-}
-
-type kubeClient struct {
-	base, token string
-	http        *http.Client
-}
-
-func inClusterClient() (*kubeClient, error) {
-	host, port := os.Getenv("KUBERNETES_SERVICE_HOST"), os.Getenv("KUBERNETES_SERVICE_PORT")
-	if host == "" || port == "" {
-		return nil, fmt.Errorf("not running in a Kubernetes pod (KUBERNETES_SERVICE_HOST/PORT unset)")
-	}
-	token, err := os.ReadFile(serviceAccountDir + "/token")
-	if err != nil {
-		return nil, err
-	}
-	ca, err := os.ReadFile(serviceAccountDir + "/ca.crt")
-	if err != nil {
-		return nil, err
-	}
-	pool := x509.NewCertPool()
-	if !pool.AppendCertsFromPEM(ca) {
-		return nil, fmt.Errorf("service account ca.crt holds no certificate")
-	}
-	return &kubeClient{
-		base:  "https://" + net.JoinHostPort(host, port),
-		token: string(bytes.TrimSpace(token)),
-		http: &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12},
-		}},
-	}, nil
-}
-
-func (k *kubeClient) do(ctx context.Context, method, path, contentType string, body []byte) (int, error) {
-	req, err := http.NewRequestWithContext(ctx, method, k.base+path, bytes.NewReader(body))
-	if err != nil {
-		return 0, err
-	}
-	req.Header.Set("Authorization", "Bearer "+k.token)
-	if contentType != "" {
-		req.Header.Set("Content-Type", contentType)
-	}
-	resp, err := k.http.Do(req)
-	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode >= 300 && resp.StatusCode != http.StatusNotFound {
-		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return resp.StatusCode, fmt.Errorf("%s", bytes.TrimSpace(msg))
-	}
-	return resp.StatusCode, nil
 }

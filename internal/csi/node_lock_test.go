@@ -18,11 +18,11 @@ type blockingMounter struct {
 	release chan struct{}
 }
 
-func (b *blockingMounter) ConnectTarget(ctx context.Context, pc map[string]string, h, i string) (string, error) {
+func (b *blockingMounter) ConnectTarget(ctx context.Context, pc map[string]string, id HostIdentity) (string, error) {
 	if pc["export_id"] == b.stuck {
 		<-b.release
 	}
-	return b.fakeMounter.ConnectTarget(ctx, pc, h, i)
+	return b.fakeMounter.ConnectTarget(ctx, pc, id)
 }
 
 func stageReq(t *testing.T, vol, export string) *csi.NodeStageVolumeRequest {

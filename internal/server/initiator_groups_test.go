@@ -205,3 +205,46 @@ func mustBox(t *testing.T, b byte) *secrets.Box {
 	}
 	return box
 }
+
+// A host's names change in place (the CSI driver moving a node to the host's own); a change that
+// would put a host with NVMe keys into two groups is refused.
+func TestUpdateHost(t *testing.T) {
+	box := mustBox(t, 4)
+	st, do := groupAPI(t, box)
+	code, resp, _ := do("POST", "/api/v1/hosts", map[string]any{"name": "csi-node-a", "host_nqn": "nqn.2026-01.io.velocor:node:a", "initiator_iqn": "iqn.2026-01.io.velocor:a"})
+	if code != http.StatusCreated {
+		t.Fatalf("create: %d %v", code, resp)
+	}
+	id := resp["host"].(map[string]any)["id"].(string)
+	const realNQN = "nqn.2014-08.org.nvmexpress:uuid:3b0a0642-8310-42bf-6899-71043591c56e"
+	if code, resp, _ := do("PATCH", "/api/v1/hosts/"+id, map[string]any{"host_nqn": realNQN}); code != http.StatusOK {
+		t.Fatalf("patch: %d %v", code, resp)
+	}
+	h, err := st.GetHost(id)
+	if err != nil || h.HostNQN != realNQN || h.InitiatorIQN != "iqn.2026-01.io.velocor:a" || h.Name != "csi-node-a" {
+		t.Fatalf("after patch: %+v %v", h, err)
+	}
+	if code, _, _ := do("PATCH", "/api/v1/hosts/"+id, map[string]any{"initiator_iqn": "iqn.bad name"}); code != http.StatusBadRequest {
+		t.Errorf("bad IQN: %d, want 400", code)
+	}
+	if code, _, _ := do("PATCH", "/api/v1/hosts/host-nope", map[string]any{"host_nqn": realNQN}); code != http.StatusNotFound {
+		t.Errorf("missing host: %d, want 404", code)
+	}
+
+	// The host is in a group with NVMe keys; another group lists an NQN by hand. Moving the host
+	// to that NQN would put a host with keys in two groups.
+	if code, resp, _ := do("POST", "/api/v1/initiator-groups", map[string]any{"name": "g1", "host_ids": []string{id},
+		"nvme_dhchap_key": chap.NVMeKey(bytes.Repeat([]byte{1}, 32))}); code != http.StatusCreated {
+		t.Fatalf("g1: %d %v", code, resp)
+	}
+	const other = "nqn.2014-08.org.nvmexpress:uuid:00000000-0000-4000-8000-000000000000"
+	if code, resp, _ := do("POST", "/api/v1/initiator-groups", map[string]any{"name": "g2", "host_nqns": []string{other}}); code != http.StatusCreated {
+		t.Fatalf("g2: %d %v", code, resp)
+	}
+	if code, _, raw := do("PATCH", "/api/v1/hosts/"+id, map[string]any{"host_nqn": other}); code != http.StatusBadRequest || !strings.Contains(raw, "g2") {
+		t.Errorf("NQN shared with keys: %d %s, want 400 naming g2", code, raw)
+	}
+	if h, _ := st.GetHost(id); h.HostNQN != realNQN {
+		t.Errorf("refused change saved: %+v", h)
+	}
+}

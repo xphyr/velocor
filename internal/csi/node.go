@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -25,6 +26,7 @@ type stageMetadata struct {
 type NodeServer struct {
 	csi.UnimplementedNodeServer
 	nodeID           string
+	own              HostIdentity // the host's own names (ReadHostIdentity); empty: none
 	mounter          Mounter
 	publishedTargets map[string]map[string]bool
 	stagingPaths     map[string]string // volume ID -> staging_target_path (for NodeExpandVolume)
@@ -58,6 +60,32 @@ func NewNodeServer(nodeID string, mounter Mounter) *NodeServer {
 		stagingPaths:     map[string]string{},
 		busy:             map[string]bool{},
 	}
+}
+
+// SetHostIdentity gives the node its host's own names, which the controller may tell it to use.
+func (s *NodeServer) SetHostIdentity(id HostIdentity) { s.own = id }
+
+// connectAs returns the names to connect with: the ones the controller registered (in the
+// publish context), which are either the derived ones or the host's own. A publish context
+// without them comes from a controller older than real identities, which registered the
+// derived ones. Anything else is refused rather than used: it would be someone else's name.
+func (s *NodeServer) connectAs(pc map[string]string) (HostIdentity, error) {
+	c := derivedIdentity(s.nodeID)
+	if n := pc[pcHostNQN]; n != "" && n != c.HostNQN {
+		if n != s.own.HostNQN {
+			return HostIdentity{}, fmt.Errorf("the controller registered this node as NVMe host %q, but the host is %q (/etc/nvme/hostnqn): "+
+				"the node's report is out of date; restart the Velocor node plugin on it", n, s.own.HostNQN)
+		}
+		c.HostNQN, c.HostID = s.own.HostNQN, s.own.HostID
+	}
+	if n := pc[pcInitiatorIQN]; n != "" && n != c.InitiatorIQN {
+		if n != s.own.InitiatorIQN {
+			return HostIdentity{}, fmt.Errorf("the controller registered this node as iSCSI initiator %q, but the host is %q (/etc/iscsi/initiatorname.iscsi): "+
+				"the node's report is out of date; restart the Velocor node plugin on it", n, s.own.InitiatorIQN)
+		}
+		c.InitiatorIQN = s.own.InitiatorIQN
+	}
+	return c, nil
 }
 
 func (s *NodeServer) NodeGetCapabilities(_ context.Context, _ *csi.NodeGetCapabilitiesRequest) (*csi.NodeGetCapabilitiesResponse, error) {
@@ -98,7 +126,11 @@ func (s *NodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	}
 	defer unlock()
 
-	devPath, err := s.mounter.ConnectTarget(ctx, req.GetPublishContext(), nodeHostNQN(s.nodeID), nodeInitiatorIQN(s.nodeID))
+	conn, err := s.connectAs(req.GetPublishContext())
+	if err != nil {
+		return nil, status.Error(codes.FailedPrecondition, err.Error())
+	}
+	devPath, err := s.mounter.ConnectTarget(ctx, req.GetPublishContext(), conn)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "connect target: %v", err)
 	}

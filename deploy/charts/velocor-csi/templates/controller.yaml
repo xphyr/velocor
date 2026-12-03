@@ -66,8 +66,13 @@ spec:
             - secretRef:
                 name: {{ include "velocor-csi.chapSecretName" . }}
             {{- end }}
-          {{- if or .Values.auth.portalOverride .Values.defaultPortals }}
           env:
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: VELOCOR_NODE_IDENTITY
+              value: {{ .Values.node.identity | quote }}
             {{- if .Values.auth.portalOverride }}
             - name: VELOCOR_PORTAL_OVERRIDE
               value: {{ .Values.auth.portalOverride | quote }}
@@ -76,7 +81,6 @@ spec:
             - name: VELOCOR_DEFAULT_PORTALS
               value: {{ .Values.defaultPortals | quote }}
             {{- end }}
-          {{- end }}
           volumeMounts:
             - name: socket-dir
               mountPath: /csi

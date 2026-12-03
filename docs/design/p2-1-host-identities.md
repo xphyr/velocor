@@ -92,12 +92,15 @@ In `ensureNodeInitiatorGroup` (under the node's lock, as now), the controller:
 1. reads `velocor-node-<node>` and works out the identity it wants: the reported one for each
    protocol, or the derived one where there's no report.
 2. compares it with the node's host record on the appliance. If the record differs, it changes
-   it only while the node has no exports. Otherwise it returns FailedPrecondition with a
-   "drain the node" message, the same as for credentials. A new API call,
-   `PATCH /api/v1/hosts/{id}` (`host_nqn`, `initiator_iqn`, role CSI_PROVISIONER), changes a
-   host in place. Today hosts can only be created and deleted.
-3. adds the identity the appliance has *now* to the publish context: `host_nqn`, `host_id`
-   and `initiator_iqn`.
+   it only while the node has no exports. A node with exports keeps the names it has, and
+   nothing is refused: the publish context tells it which names to use, so it moves once its
+   volumes have detached. (Credentials can't work that way, because every node logs in with
+   the one cluster-wide set.) A new API call, `PATCH /api/v1/hosts/{id}` (`host_nqn`,
+   `initiator_iqn`, role CSI_PROVISIONER), changes a host in place. Until now hosts could only
+   be created and deleted.
+3. adds the names the appliance has *now* to the publish context: `host_nqn` and
+   `initiator_iqn`. The host ID isn't needed there: with the derived NQN the node uses the
+   hashed ID, as before, and with its own NQN it uses its own `/etc/nvme/hostid`.
 
 The node connects with what the publish context says:
 
@@ -109,7 +112,8 @@ The node connects with what the publish context says:
 
 So the controller is the only one that decides, and the node never has to guess what the
 appliance has. Upgrades need no flag day: a node with volumes attached keeps its derived names
-until it's drained, and an older node plugin under a newer controller keeps working.
+until it's drained, and an older node plugin under a newer controller keeps working. The node
+plugin reads the host's files in both modes, so a switch back to `derived` works the same way.
 
 ### 3. Duplicates and conflicts are refused, not merged
 
@@ -117,8 +121,10 @@ until it's drained, and an older node plugin under a newer controller keeps work
   the second one. It uses the derived name for that protocol and records a warning event on
   the Node, naming the other node and the fix: give the clone its own identity, or set
   `node.identity: derived`.
-- **The name already belongs to a host on the appliance that the driver didn't create** (an
-  admin registered the same machine by hand). The controller refuses, with
+- **Another node's host on the appliance still has the name** (a node renamed or rebuilt, whose
+  old host wasn't deleted). Handled like a duplicate: derived name, warning event.
+- **The name already belongs to a host or group on the appliance that the driver didn't
+  create** (an admin registered the same machine by hand). The controller refuses, with
   FailedPrecondition, rather than adopting a host that someone else manages. Adopting it would
   also run into the rule that a host with NVMe keys can be in only one group.
 

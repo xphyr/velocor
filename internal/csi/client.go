@@ -114,6 +114,8 @@ type VelocorClient interface {
 	ListPortals(ctx context.Context) ([]*store.Portal, error)
 	ListHosts(ctx context.Context) ([]*store.Host, error)
 	CreateHost(ctx context.Context, name, hostNQN, initiatorIQN, ip string) (*store.Host, error)
+	// UpdateHost changes a host's names (an empty one removes it).
+	UpdateHost(ctx context.Context, id, hostNQN, initiatorIQN string) (*store.Host, error)
 	ListInitiatorGroups(ctx context.Context) ([]*store.InitiatorGroup, error)
 	CreateInitiatorGroup(ctx context.Context, name string, hostIDs []string) (*store.InitiatorGroup, error)
 	// SetInitiatorGroupCredentials replaces a group's credentials (empty parts turn them off)
@@ -376,6 +378,17 @@ func (c *HTTPClient) CreateHost(ctx context.Context, name, hostNQN, initiatorIQN
 		"host_nqn":      hostNQN,
 		"initiator_iqn": initiatorIQN,
 		"ip_address":    ip,
+	}, &resp)
+	return resp.Host, err
+}
+
+func (c *HTTPClient) UpdateHost(ctx context.Context, id, hostNQN, initiatorIQN string) (*store.Host, error) {
+	var resp struct {
+		Host *store.Host `json:"host"`
+	}
+	err := c.doJSON(ctx, http.MethodPatch, "/api/v1/hosts/"+url.PathEscape(id), map[string]any{
+		"host_nqn":      hostNQN,
+		"initiator_iqn": initiatorIQN,
 	}, &resp)
 	return resp.Host, err
 }

@@ -300,6 +300,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/v1/hosts", s.withAuth(store.RoleReadOnly, s.handleListHosts))
 	s.mux.HandleFunc("POST /api/v1/hosts", s.withAuth(store.RoleCSIProvisioner, s.handleCreateHost))
 	s.mux.HandleFunc("GET /api/v1/hosts/{id}", s.withAuth(store.RoleReadOnly, s.handleGetHost))
+	s.mux.HandleFunc("PATCH /api/v1/hosts/{id}", s.withAuth(store.RoleCSIProvisioner, s.handleUpdateHost))
 	s.mux.HandleFunc("DELETE /api/v1/hosts/{id}", s.withAuth(store.RoleCSIProvisioner, s.handleDeleteHost))
 
 	s.mux.HandleFunc("GET /api/v1/initiator-groups", s.withAuth(store.RoleReadOnly, s.handleListInitiatorGroups))
