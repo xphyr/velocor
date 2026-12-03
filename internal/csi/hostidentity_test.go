@@ -336,3 +336,19 @@ func TestNodeConnectsAsRegistered(t *testing.T) {
 		t.Error("a node without its own names took one")
 	}
 }
+
+// The host's own initiator name logs in through its default iface; no second iface with the same
+// name is made for other iSCSI users on the node to pick up.
+func TestOwnIQNUsesDefaultIface(t *testing.T) {
+	dir := fakeISCSIAdmConfig(t)
+	m := &LinuxMounter{HostIQN: realIQN}
+	if iface, err := m.ifaceFor(context.Background(), realIQN); err != nil || iface != "default" {
+		t.Fatalf("own IQN: %q %v", iface, err)
+	}
+	if fakeCalls(t, dir, "-m iface") != 0 {
+		t.Fatal("an iface was made for the host's own name")
+	}
+	if iface, err := m.ifaceFor(context.Background(), nodeInitiatorIQN("node-a")); err != nil || !strings.HasPrefix(iface, "velocor-") {
+		t.Fatalf("derived IQN: %q %v", iface, err)
+	}
+}

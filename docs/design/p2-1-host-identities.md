@@ -138,11 +138,14 @@ write a ConfigMap.
 
 ### 5. iSCSI details
 
-The dedicated iface stays (named from a hash of the initiator name), so the host's global
-`/etc/iscsi/initiatorname.iscsi` and its default iface are never written. With `host`, the
-iface's `iface.initiatorname` is the host's own IQN, so the appliance sees the same initiator
-as any other iSCSI use on that host. The node record's CHAP settings (#59) are per node record
-and don't change.
+With derived names the node keeps logging in through a dedicated iface (named from a hash of
+the initiator name, with `iface.initiatorname` set), so the host's global
+`/etc/iscsi/initiatorname.iscsi` is never written. With the host's own IQN it logs in through
+the host's `default` iface, which already has that name. A dedicated iface with the same name
+would be worse than useless: open-iscsi discovery and login without `-I` use every iface on the
+host, so other iSCSI users on the node would log in through both and get two disks for one LUN.
+The lab test found exactly that kind of leak with the derived iface (see TODO P2-17). CHAP
+settings live in the node record (#59), per target, portal and iface, so they work with either.
 
 ## What this doesn't cover
 

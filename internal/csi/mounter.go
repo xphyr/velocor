@@ -59,6 +59,8 @@ type LinuxMounter struct {
 	SysRoot string // defaults to /sys
 	// Auth: the credentials to log in with (credentials.go); none unless CHAP is enabled.
 	Auth chap.Credentials
+	// HostIQN: the host's own initiator name (/etc/iscsi/initiatorname.iscsi), if any.
+	HostIQN string
 }
 
 // NewLinuxMounter creates a LinuxMounter.
@@ -123,6 +125,18 @@ func lockISCSIPortal(portal string) (unlock func()) {
 	mu := m.(*sync.Mutex)
 	mu.Lock()
 	return mu.Unlock
+}
+
+// ifaceFor returns the open-iscsi interface to log in through as initiatorIQN. The host's own
+// name goes through its "default" iface, which already has it: a second iface with the same
+// name would be picked up by every other iSCSI user on the node (discovery and login without
+// -I use all ifaces), which would then log in twice and get two disks for one LUN. Any other
+// name (the derived one) needs an iface of its own.
+func (m *LinuxMounter) ifaceFor(ctx context.Context, initiatorIQN string) (string, error) {
+	if initiatorIQN == "" || initiatorIQN == m.HostIQN {
+		return "default", nil
+	}
+	return iscsiIface(ctx, initiatorIQN)
 }
 
 // iscsiIface returns the dedicated open-iscsi interface used for an initiator IQN, creating
@@ -227,7 +241,7 @@ func (m *LinuxMounter) ConnectTarget(ctx context.Context, publishCtx map[string]
 				return dev, nil
 			}
 		}
-		iface, err := iscsiIface(ctx, id.InitiatorIQN)
+		iface, err := m.ifaceFor(ctx, id.InitiatorIQN)
 		if err != nil {
 			return "", err
 		}

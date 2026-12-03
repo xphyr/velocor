@@ -69,6 +69,7 @@ func NewDriver(cfg DriverConfig) (*Driver, error) {
 	if cfg.Mounter == nil {
 		m := NewLinuxMounter()
 		m.Auth = cfg.Credentials
+		m.HostIQN = cfg.HostIdentity.InitiatorIQN
 		cfg.Mounter = m
 	}
 
