@@ -317,6 +317,29 @@ func (s *Server) handleStartPoolDegraded(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, map[string]any{"pool": pool})
 }
 
+// handleClearReplacement clears a member's failed-write flag (needs_replacement) for an admin
+// who keeps the disk; a later failed write sets it again:
+//
+//	POST /api/v1/pools/{id}/disks/{disk_id}/clear-replacement
+func (s *Server) handleClearReplacement(w http.ResponseWriter, r *http.Request) {
+	if err := s.requireDataPlane(); err != nil {
+		writeError(w, err)
+		return
+	}
+	if s.reconciler == nil {
+		writeError(w, errDataPlaneUnavailable)
+		return
+	}
+	poolID, diskID := r.PathValue("id"), r.PathValue("disk_id")
+	pool, err := s.reconciler.ClearNeedsReplacement(r.Context(), poolID, diskID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	s.logger.Warn("failed-write flag cleared by operator; the disk stays in the pool", "pool", poolID, "disk", diskID)
+	writeJSON(w, http.StatusOK, map[string]any{"pool": pool})
+}
+
 // handleReleasePoolDisk returns a disk that left a pool's RAID (failed, removed or
 // replaced) to the unclaimed list, wiping its metadata so it can't be mistaken for a member:
 //

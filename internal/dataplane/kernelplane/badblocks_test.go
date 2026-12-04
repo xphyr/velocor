@@ -92,3 +92,17 @@ func TestUnreadableRanges(t *testing.T) {
 		}
 	}
 }
+
+// A member md flags after a failed write (write_error, want_replacement) is reported as such.
+func TestArrayMemberWriteFailed(t *testing.T) {
+	dir := t.TempDir()
+	p := New(&kernel.Plane{SysRoot: dir, DevRoot: dir}, nil)
+	a := p.arrayOf("a", &kernel.ArrayStatus{Level: "raid1", RaidDisks: 3, ArrayState: "clean", Members: []kernel.MemberStatus{
+		{Device: "sda", Slot: 0, State: []string{"in_sync"}},
+		{Device: "sdb", Slot: 1, State: []string{"in_sync", "write_error", "want_replacement"}, BadBlocks: []kernel.SectorRange{br(64, 8)}},
+		{Device: "sdc", Slot: 2, State: []string{"in_sync", "want_replacement"}},
+	}})
+	if a.Members[0].WriteFailed || !a.Members[1].WriteFailed || !a.Members[2].WriteFailed || a.Members[1].BadBlockBytes != 4096 {
+		t.Fatalf("members: %+v", a.Members)
+	}
+}

@@ -544,9 +544,13 @@ func (r *Reconciler) badBlocks(ctx context.Context, p *pass, pool *store.Pool, m
 	fail func(store.HealthStatus, string)) []store.LostExtent {
 	if unreadable == 0 {
 		for _, m := range members {
-			if m.BadBlockBytes > 0 && m.State == store.MemberStateActive {
+			switch {
+			case m.State != store.MemberStateActive:
+			case m.BadBlockBytes > 0:
 				p.notePool(pool.ID, fmt.Sprintf("%s has %s of bad blocks recorded (read from the other copy instead): replace it to restore full redundancy there",
 					diskLabel(m.DiskID), store.HumanBytes(m.BadBlockBytes)))
+			case m.NeedsReplacement:
+				p.notePool(pool.ID, fmt.Sprintf("a write to %s failed: replace it", diskLabel(m.DiskID)))
 			}
 		}
 		return nil

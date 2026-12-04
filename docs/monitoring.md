@@ -150,6 +150,7 @@ ends and a new one starts.
 | `velocor_pool_members` | `pool`, `state` | RAID members by state (ACTIVE, REBUILDING, FAILED, MISSING) |
 | `velocor_pool_member_rebuild_ratio` | `pool`, `slot`, `disk` | Rebuild progress, 0–1 (while rebuilding) |
 | `velocor_pool_member_bad_block_bytes` | `pool`, `slot`, `disk` | Bad blocks recorded on an active member (kernel data plane: md's bad-block log) |
+| `velocor_pool_member_needs_replacement` | `pool`, `slot`, `disk` | 1 if a write to an active or rebuilding member failed and md kept it in the RAID (`write_error`): replace the disk. Kept across restarts until the disk is replaced or an admin clears it (`veloctl pool clear-replacement`) |
 | `velocor_pool_unreadable_bytes` | `pool` | How much of the pool no disk can supply (bad blocks on every copy): lost data |
 | `velocor_pool_durability` | `pool`, `durability` | DURABLE, VOLATILE_CACHE (writes durable once hosts flush them) or UNKNOWN; information, no alert |
 | `velocor_pool_space_state` | `pool`, `state` | 0 OK, 1 WARNING, 2 CRITICAL, 3 FULL |

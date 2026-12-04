@@ -54,6 +54,9 @@ type disk struct {
 	present bool
 	cache   NVMeCache
 	member  *member // the array metadata on it
+	// writeFailed: a write to it failed and its array kept it (md's write_error); in memory
+	// only, as md's flag is: Reboot clears it.
+	writeFailed bool
 }
 
 // member is the array metadata one disk carries.
@@ -179,6 +182,14 @@ func (f *Fake) FailDisk(key string) {
 	f.memberGone(f.byKey(key))
 }
 
+// FailWrite makes a write to a disk fail the way md handles it on a member it keeps: the disk
+// stays in its array, flagged (ArrayMember.WriteFailed).
+func (f *Fake) FailWrite(key string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.byKey(key).writeFailed = true
+}
+
 // MoveDisk moves a disk to another place: a new key and handle, the same contents.
 func (f *Fake) MoveDisk(from, to string) {
 	f.mu.Lock()
@@ -254,6 +265,9 @@ func (f *Fake) Reboot() {
 	for _, a := range f.arrays {
 		a.running = false
 		a.scrub = nil
+	}
+	for _, d := range f.disks {
+		d.writeFailed = false
 	}
 	f.targets = map[string]*Target{}
 	f.conns = map[string][]dataplane.Connection{}
@@ -648,7 +662,7 @@ func (f *Fake) Arrays(context.Context) ([]dataplane.Array, error) {
 				continue
 			}
 			// md's rebuild target sits in its slot, not in sync.
-			x.Members[i] = dataplane.ArrayMember{Name: s.disk.handle, Configured: !s.rebuild}
+			x.Members[i] = dataplane.ArrayMember{Name: s.disk.handle, Configured: !s.rebuild, WriteFailed: s.disk.writeFailed}
 			x.Discovered++
 			if s.rebuild {
 				x.Rebuild = &dataplane.Rebuild{Target: s.disk.handle, Percent: a.percent}
@@ -796,6 +810,22 @@ func (f *Fake) AddMember(_ context.Context, name, handle string) error {
 		}
 	}
 	return done(fmt.Errorf("array %s has no empty slot", name))
+}
+
+func (f *Fake) ClearWriteFailed(_ context.Context, handle string) error {
+	done, err := f.begin("ClearWriteFailed")
+	if err != nil {
+		return err
+	}
+	for _, a := range f.arrays {
+		for _, s := range a.slots {
+			if a.running && s.disk != nil && s.disk.handle == handle {
+				s.disk.writeFailed = false
+				return done(nil)
+			}
+		}
+	}
+	return done(notFound("%s is not in an array", handle))
 }
 
 func (f *Fake) RemoveMember(_ context.Context, handle string) error {

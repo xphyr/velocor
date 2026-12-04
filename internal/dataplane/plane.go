@@ -67,6 +67,9 @@ type Plane interface {
 	AddMember(ctx context.Context, array, member string) error
 	// RemoveMember takes a member out of whichever array holds it.
 	RemoveMember(ctx context.Context, member string) error
+	// ClearWriteFailed clears an array member's failed-write flag (ArrayMember.WriteFailed),
+	// once an operator has decided to keep the disk.
+	ClearWriteFailed(ctx context.Context, member string) error
 	// StartDegraded starts an array that is waiting for missing members without them.
 	StartDegraded(ctx context.Context, array string) error
 	// RebuildLimit and SetRebuildLimit read and set the rebuild bandwidth limit for all arrays
@@ -233,6 +236,9 @@ type ArrayMember struct {
 	// BadBlockBytes is the size of the member's bad blocks: ranges it couldn't read or
 	// rewrite, which the array serves from another copy, if any, from then on.
 	BadBlockBytes uint64
+	// WriteFailed: a write to the member failed and the array kept it rather than failing it
+	// (md: write_error or want_replacement): it should be replaced.
+	WriteFailed bool
 }
 
 // Rebuild is an array rebuilding onto a member (or another background process the backend

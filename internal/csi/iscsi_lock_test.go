@@ -109,8 +109,10 @@ func TestISCSIDiscoveryConcurrentStages(t *testing.T) {
 	var wg sync.WaitGroup
 	errs := make([]error, 8)
 	for i := range errs {
-		portal := []string{"172.16.20.115:3260", "172.16.15.112:3260"}[i%2]
-		wg.Go(func() { errs[i] = iscsiLogin(context.Background(), portal, fmt.Sprintf("iqn.t:vol-%d", i), "velocor-x", chap.Credentials{}) })
+		portal := []string{"192.0.2.10:3260", "198.51.100.10:3260"}[i%2]
+		wg.Go(func() {
+			errs[i] = iscsiLogin(context.Background(), portal, fmt.Sprintf("iqn.t:vol-%d", i), "velocor-x", chap.Credentials{})
+		})
 	}
 	wg.Wait()
 	for i, err := range errs {
@@ -119,7 +121,7 @@ func TestISCSIDiscoveryConcurrentStages(t *testing.T) {
 		}
 	}
 	noOverlap(t, dir)
-	if d, n := fakeCalls(t, dir, "-m discovery"), fakeCalls(t, dir, "-m discovery -t sendtargets -p 172.16.20.115:3260 -I velocor-x -o new"); d != 8 || n != 4 {
+	if d, n := fakeCalls(t, dir, "-m discovery"), fakeCalls(t, dir, "-m discovery -t sendtargets -p 192.0.2.10:3260 -I velocor-x -o new"); d != 8 || n != 4 {
 		t.Fatalf("%d discoveries, %d with -o new on the first portal; want 8 and 4", d, n)
 	}
 }

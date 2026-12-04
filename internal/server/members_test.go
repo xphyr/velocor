@@ -208,3 +208,25 @@ func TestRebuildSpeedSetting(t *testing.T) {
 		t.Fatalf("store: %+v", s)
 	}
 }
+
+func TestClearReplacement(t *testing.T) {
+	h := newHarness(t)
+	h.addDisk("d1", "0000:01:00.0")
+	h.addDisk("d2", "0000:02:00.0")
+	id := h.pool("p1", "RAID1", "d1", "d2")
+	h.fake.FailWrite("0000:02:00.0")
+	h.reconcile()
+	if p := h.getPool(id); member(p, 1)["needs_replacement"] != true || member(p, 1)["state"] != "ACTIVE" {
+		t.Fatalf("flagged: %v", p["members"])
+	}
+	h.expect(h.do("POST", "/api/v1/pools/"+id+"/disks/d1/clear-replacement", h.admin, nil))(http.StatusBadRequest)
+	h.expect(h.do("POST", "/api/v1/pools/"+id+"/disks/d9/clear-replacement", h.admin, nil))(http.StatusNotFound)
+	p := h.expect(h.do("POST", "/api/v1/pools/"+id+"/disks/d2/clear-replacement", h.admin, nil))(http.StatusOK)["pool"].(map[string]any)
+	if member(p, 1)["needs_replacement"] != nil {
+		t.Fatalf("after clearing: %v", p["members"])
+	}
+	h.reconcile()
+	if p := h.getPool(id); member(p, 1)["needs_replacement"] != nil {
+		t.Fatalf("set again by the next pass: %v", p["members"])
+	}
+}
