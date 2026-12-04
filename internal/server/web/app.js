@@ -635,6 +635,17 @@ function memberState(m) {
   return [state, ...notes, el("span", { class: "sub" }, `${pct}% rebuilt`), el("div", { class: "bar", role: "img", "aria-label": `${pct} percent rebuilt` }, fill)];
 }
 
+function clearReplacementDialog(p, m) {
+  openDialog({
+    title: `Keep ${m.disk_id} in ${p.name}`,
+    intro: "Clears the flag a failed write left on this disk. The disk stays in the pool; its recorded bad blocks stay too, and another failed write flags it again.",
+    warning: el("div", { class: "panel-notice warn" }, "A disk that failed a write is likely to fail more. Keep it only if you know why the write failed (e.g. a cable or controller fault since fixed)."),
+    submit: "Clear flag",
+    action: () => send("POST", `/pools/${encodeURIComponent(p.id)}/disks/${encodeURIComponent(m.disk_id)}/clear-replacement`),
+    done: () => { notify(`Cleared the replacement flag on ${m.disk_id}.`); rerender(); },
+  });
+}
+
 async function replaceDiskDialog(p, m) {
   const working = m.state === "ACTIVE" || m.state === "REBUILDING";
   const candidates = (await list("/disks", "disks")).filter((d) => !d.pool_id && !d.is_boot_device && (d.claimed || !d.unsupported));
@@ -806,8 +817,11 @@ async function pool(id) {
       { title: "State", cell: memberState },
       { title: "Model", cell: (m) => m.disk.model || "-" },
       { title: "Size", num: true, cell: (m) => (m.disk.size_bytes ? humanSize(m.disk.size_bytes) : "-") },
-      { title: "", cell: (m) => redundant && can.admin && !rebuilding && p.health_status !== "UNAVAILABLE" &&
-        el("button", { class: m.state === "ACTIVE" ? "danger-quiet" : "primary", onclick: () => replaceDiskDialog(p, m) }, "Replace") },
+      { title: "", cell: (m) => can.admin && [
+        redundant && !rebuilding && p.health_status !== "UNAVAILABLE" &&
+          el("button", { class: m.state === "ACTIVE" && !m.needs_replacement ? "danger-quiet" : "primary", onclick: () => replaceDiskDialog(p, m) }, "Replace"),
+        m.needs_replacement && el("button", { class: "danger-quiet", onclick: () => clearReplacementDialog(p, m) }, "Keep disk"),
+      ].filter(Boolean) },
     ], slots, { filter: false, empty: "No disks.", state: stateOf("pool-disks") }),
     detached.length > 0 && [
       el("h3", {}, "Disks that left the pool"),

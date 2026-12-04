@@ -158,6 +158,30 @@ func (p *Plane) AddMember(ctx context.Context, array, member string) error {
 }
 
 // RemoveMember fails a member and takes it out of its array.
+// ClearWriteFailed clears md's write_error and want_replacement flags on a member.
+func (p *Plane) ClearWriteFailed(_ context.Context, member string) error {
+	kname := kernelName(member)
+	for _, name := range p.k.ListArrays() {
+		st, err := p.k.ArrayStatus(name)
+		if err != nil {
+			continue
+		}
+		for _, m := range st.Members {
+			if m.Device != kname {
+				continue
+			}
+			var set []string
+			for _, f := range []string{"write_error", "want_replacement"} {
+				if m.Has(f) {
+					set = append(set, f)
+				}
+			}
+			return p.k.ClearMemberFlags(name, kname, set...)
+		}
+	}
+	return notFound("%s is not in an array", member)
+}
+
 func (p *Plane) RemoveMember(ctx context.Context, member string) error {
 	kname := kernelName(member)
 	for _, name := range p.k.ListArrays() {

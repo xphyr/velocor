@@ -75,7 +75,14 @@ func TestBadBlocksReported(t *testing.T) {
 	if p := pass(); p.HealthStatus != store.HealthStatusOnline || !p.Members[1].NeedsReplacement || !strings.Contains(p.StatusMessage, "a write to disk disk-b failed: replace it") {
 		t.Fatalf("write failed: %s %q %+v", p.HealthStatus, p.StatusMessage, p.Members)
 	}
+	// It stays once the data plane forgets it (a restart), until an admin clears it.
 	bp.writeFail = nil
+	if p := pass(); !p.Members[1].NeedsReplacement {
+		t.Fatalf("forgotten with the data plane's flag: %+v", p.Members)
+	}
+	if _, err := e.rec.ClearNeedsReplacement(e.ctx, id, "disk-b"); err != nil {
+		t.Fatal(err)
+	}
 	// On every copy, where the data plane can't say what it held: DEGRADED, saying so.
 	bp.memberBad, bp.unreadable, bp.lostErr = map[int]uint64{0: 4096, 1: 4096}, 4096, errors.New("thin_dump failed")
 	p = pass()

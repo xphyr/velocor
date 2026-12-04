@@ -256,6 +256,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/pools/{id}/scrub", s.withAuth(store.RoleAdmin, s.handleStartPoolScrub))
 	s.mux.HandleFunc("DELETE /api/v1/pools/{id}/scrub", s.withAuth(store.RoleAdmin, s.handleStopPoolScrub))
 	s.mux.HandleFunc("DELETE /api/v1/pools/{id}/disks/{disk_id}", s.withAuth(store.RoleAdmin, s.handleReleasePoolDisk))
+	s.mux.HandleFunc("POST /api/v1/pools/{id}/disks/{disk_id}/clear-replacement", s.withAuth(store.RoleAdmin, s.handleClearReplacement))
 
 	// Volumes & Snapshots (CSI_PROVISIONER / READONLY)
 	s.mux.HandleFunc("GET /api/v1/volumes", s.withAuth(store.RoleReadOnly, s.handleListVolumes))

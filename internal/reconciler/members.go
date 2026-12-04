@@ -2,6 +2,7 @@ package reconciler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -83,6 +84,12 @@ func (r *Reconciler) viewRaid(ctx context.Context, pool *store.Pool, rb *datapla
 		default:
 			m.State = store.MemberStateFailed
 		}
+		// md forgets a failed write at a restart (and an array that drops the disk forgets it
+		// too): the flag stays with the disk until it leaves the slot or an operator clears it
+		// (ClearNeedsReplacement).
+		if i < len(prev) && prev[i].NeedsReplacement && prev[i].DiskID != "" && prev[i].DiskID == m.DiskID {
+			m.NeedsReplacement = true
+		}
 		v.members = append(v.members, m)
 	}
 
@@ -155,4 +162,39 @@ func (r *Reconciler) applySettings(ctx context.Context, p *pass) {
 		return
 	}
 	p.repaired++
+}
+
+// ClearNeedsReplacement clears a pool member's failed-write flag, for an operator who keeps the
+// disk: the data plane's own flag first (md would set the stored one again), then the stored
+// one. It holds the pass lock, so a pass that saw the data plane's flag can't write it back.
+func (r *Reconciler) ClearNeedsReplacement(ctx context.Context, poolID, diskID string) (*store.Pool, error) {
+	r.passMu.Lock()
+	defer r.passMu.Unlock()
+	pool, err := r.store.GetPool(poolID)
+	if err != nil {
+		return nil, err
+	}
+	members := store.PoolMembers(pool)
+	slot := slices.IndexFunc(members, func(m store.PoolMember) bool { return m.DiskID == diskID })
+	switch {
+	case slot < 0:
+		return nil, fmt.Errorf("%w: disk %s is not in a slot of pool %s", store.ErrNotFound, diskID, poolID)
+	case !members[slot].NeedsReplacement:
+		return nil, fmt.Errorf("%w: disk %s isn't flagged for replacement", store.ErrInvalidArgument, diskID)
+	}
+	if d, err := r.store.GetDisk(diskID); err == nil && d.Handle != "" &&
+		(members[slot].State == store.MemberStateActive || members[slot].State == store.MemberStateRebuilding) {
+		if err := r.dp.ClearWriteFailed(ctx, d.Handle); err != nil && !errors.Is(err, dataplane.ErrNotFound) {
+			return nil, fmt.Errorf("clear the data plane's flag on disk %s: %w", diskID, err)
+		}
+	}
+	return r.store.MutatePool(poolID, func(cur *store.Pool) error {
+		ms := store.PoolMembers(cur)
+		if slot >= len(ms) || ms[slot].DiskID != diskID {
+			return fmt.Errorf("%w: disk %s left slot %d of pool %s meanwhile", store.ErrInUse, diskID, slot, poolID)
+		}
+		ms[slot].NeedsReplacement = false
+		store.SetPoolMembers(cur, ms)
+		return nil
+	})
 }

@@ -47,7 +47,8 @@ type PoolMember struct {
 	BadBlockBytes uint64 `json:"bad_block_bytes,omitempty"`
 	// NeedsReplacement: a write to the member failed and the data plane kept it in the RAID
 	// (md records the range as a bad block and flags the disk for replacement). It still serves
-	// I/O, so its State stays ACTIVE (or REBUILDING), but the disk should be replaced.
+	// I/O, so its State stays ACTIVE (or REBUILDING), but the disk should be replaced. Kept
+	// (md forgets it at a restart) until another disk takes the slot or an admin clears it.
 	NeedsReplacement bool `json:"needs_replacement,omitempty"`
 }
 

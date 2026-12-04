@@ -808,7 +808,7 @@ func runDisk(cfg *cliConfig, args []string) error {
 
 func runPool(cfg *cliConfig, args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("subcommand required: list | get | create | set-space | replace | start-degraded | release-disk | scrub | importable | import | delete")
+		return fmt.Errorf("subcommand required: list | get | create | set-space | replace | start-degraded | clear-replacement | release-disk | scrub | importable | import | delete")
 	}
 	switch args[0] {
 	case "importable", "import":
@@ -998,6 +998,19 @@ func runPool(cfg *cliConfig, args []string) error {
 	case "scrub":
 		return runPoolScrub(cfg, args[1:])
 
+	case "clear-replacement":
+		if len(args) < 3 {
+			return fmt.Errorf("usage: veloctl pool clear-replacement <pool-id> <disk-id>")
+		}
+		resp, err := cfg.request("POST", "/api/v1/pools/"+args[1]+"/disks/"+args[2]+"/clear-replacement", nil)
+		if err != nil {
+			return err
+		}
+		if cfg.jsonOutput {
+			return printJSON(resp)
+		}
+		fmt.Printf("Cleared the replacement flag on disk %s in pool %s; it stays in the pool\n", args[2], args[1])
+		return nil
 	case "release-disk":
 		if len(args) < 3 {
 			return fmt.Errorf("usage: veloctl pool release-disk <pool-id> <disk-id>")

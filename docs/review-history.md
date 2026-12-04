@@ -145,7 +145,8 @@ How things are tested: [testing.md](testing.md).
   now counts what md's bad-block logs gain while it runs (`TestScrubFindings`), checked on the
   VM. Metric, alert and UI texts no longer say the member is failed out. A member md flags
   after a failed write (`write_error`) shows `needs_replacement` (API, UI, CLI, a metric and a
-  pool note) while staying ACTIVE. Open: a real failing drive (TODO.md).
+  pool note) while staying ACTIVE; md forgets the flag at a restart, velod keeps it until another
+  disk takes the slot or an admin clears it (`clear-replacement`, which clears md's too). Open: a real failing drive (TODO.md).
 - **P2-6. No health endpoint.** `/healthz`, `/readyz` (no auth, no detail), quadlet health
   check. d9b5c6b (2026-11-19).
 - **P2-7. The CSI driver logged nothing per request.** One line per changing call. d9b5c6b.

@@ -67,6 +67,9 @@ type Plane interface {
 	AddMember(ctx context.Context, array, member string) error
 	// RemoveMember takes a member out of whichever array holds it.
 	RemoveMember(ctx context.Context, member string) error
+	// ClearWriteFailed clears an array member's failed-write flag (ArrayMember.WriteFailed),
+	// once an operator has decided to keep the disk.
+	ClearWriteFailed(ctx context.Context, member string) error
 	// StartDegraded starts an array that is waiting for missing members without them.
 	StartDegraded(ctx context.Context, array string) error
 	// RebuildLimit and SetRebuildLimit read and set the rebuild bandwidth limit for all arrays
