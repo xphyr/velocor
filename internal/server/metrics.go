@@ -249,6 +249,10 @@ func poolMetrics(m *metricSet, pools []*store.Pool, vols []*store.Volume) {
 				m.gauge("velocor_pool_member_bad_block_bytes", "Bad blocks recorded on a pool member (kernel data plane: md's bad-block log): ranges it couldn't read or rewrite, served from another copy if there is one.",
 					float64(mb.BadBlockBytes), "pool", p.Name, "slot", strconv.Itoa(mb.Slot), "disk", mb.DiskID)
 			}
+			if mb.DiskID != "" && (mb.State == store.MemberStateActive || mb.State == store.MemberStateRebuilding) {
+				m.gauge("velocor_pool_member_needs_replacement", "1 if a write to a pool member failed and the data plane kept it in the RAID (md: write_error): the disk should be replaced.",
+					b2f(mb.NeedsReplacement), "pool", p.Name, "slot", strconv.Itoa(mb.Slot), "disk", mb.DiskID)
+			}
 		}
 		for _, st := range []store.MemberState{store.MemberStateActive, store.MemberStateRebuilding, store.MemberStateFailed, store.MemberStateMissing} {
 			m.gauge("velocor_pool_members", hMembers, float64(states[st]), "pool", p.Name, "state", string(st))
@@ -441,9 +445,9 @@ func (s *Server) scrubMetrics(m *metricSet, pools []*store.Pool, now time.Time) 
 		hLast     = "When a scrub last covered the whole pool."
 		hOverdue  = "Whether a pool's scheduled scrub hasn't completed for twice the scrub interval."
 		hRepaired = "Blocks the current or last scrub found unreadable on a member and rewrote from a good copy."
-		hMismatch = "Blocks the current or last scrub found differing between a pool's mirror copies."
+		hMismatch = "Blocks the current or last scrub found differing between a pool's mirror copies, or unreadable on one (md counts both, and rewrites unreadable ones even in a check)."
 		hLost     = "Blocks the current or last scrub could read from no member: data there is lost."
-		hWriteErr = "Repair writes of the current or last scrub that failed (the member was failed out)."
+		hWriteErr = "Blocks the current or last scrub couldn't rewrite on a member: md recorded them as bad there (another copy still serves them) or failed the member out."
 	)
 	st, err := s.store.GetSettings()
 	if err != nil {

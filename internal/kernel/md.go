@@ -117,6 +117,17 @@ func (p *Plane) RemoveMember(ctx context.Context, name, dev string) error {
 	return err
 }
 
+// ClearMemberFlags clears flags md set on a member (e.g. "write_error", "want_replacement"),
+// through its sysfs state file. md keeps them in memory only: a restart clears them too.
+func (p *Plane) ClearMemberFlags(name, kname string, flags ...string) error {
+	for _, f := range flags {
+		if err := p.writeMD(name, "dev-"+kname+"/state", "-"+f); err != nil {
+			return fmt.Errorf("clear %s on %s: %w", f, kname, err)
+		}
+	}
+	return nil
+}
+
 func (p *Plane) AddMember(ctx context.Context, name, dev string) error {
 	_, err := p.Run.Run(ctx, "mdadm", p.ArrayPath(name), "--add", dev)
 	return err

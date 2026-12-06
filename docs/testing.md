@@ -62,6 +62,17 @@ until another error rule fires, which looks like a failed repair write. Check ru
 drive remaps a sector once it's rewritten), so a rewritten bad sector is still bad the next
 time it's read.
 
+An error that happens once (`once = "on"`) never reaches md through `scsi-hd`: the guest's
+SCSI layer retries the failed command (QEMU reports it as an aborted command) and the retry
+succeeds, as with a transient error on a real disk. To test a read error md repairs, fail every
+read of a sector and let its writes succeed; to test a failed repair, fail both.
+
+What md does, seen on the lab VM (2026-12-03): a block one RAID1 member can't read is rewritten
+from the other copy in a check as well as a repair, and counted in `mismatch_cnt` (md doesn't
+count read errors apart). If that write fails too, md records the block in the member's
+bad-block log and keeps the member (flagged `write_error,want_replacement`); it fails the
+member only when the log is full. Later scrubs skip a logged block.
+
 ## Pitfalls
 
 - **busybox `dd oflag=direct` isn't always direct.** On a device whose DMA alignment its buffer

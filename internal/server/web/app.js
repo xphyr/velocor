@@ -625,11 +625,25 @@ function memberState(m) {
   const state = pill(m.state.toLowerCase(), MEMBER_KIND[m.state]);
   // md's bad-block log: ranges this disk couldn't read or rewrite, read from another copy since.
   const bad = m.bad_block_bytes > 0 && el("span", { class: "sub" }, `${humanSize(m.bad_block_bytes)} of bad blocks recorded`);
-  if (m.state !== "REBUILDING") return bad ? [state, bad] : state;
+  // A write to it failed; md kept it in the RAID but flagged it for replacement.
+  const replace = m.needs_replacement && el("span", { class: "sub" }, "a write failed: replace this disk");
+  const notes = [bad, replace].filter(Boolean);
+  if (m.state !== "REBUILDING") return notes.length ? [state, ...notes] : state;
   const pct = Math.min(m.rebuild_percent || 0, 100);
   const fill = el("div");
   fill.style.width = pct + "%";
-  return [state, el("span", { class: "sub" }, `${pct}% rebuilt`), el("div", { class: "bar", role: "img", "aria-label": `${pct} percent rebuilt` }, fill)];
+  return [state, ...notes, el("span", { class: "sub" }, `${pct}% rebuilt`), el("div", { class: "bar", role: "img", "aria-label": `${pct} percent rebuilt` }, fill)];
+}
+
+function clearReplacementDialog(p, m) {
+  openDialog({
+    title: `Keep ${m.disk_id} in ${p.name}`,
+    intro: "Clears the flag a failed write left on this disk. The disk stays in the pool; its recorded bad blocks stay too, and another failed write flags it again.",
+    warning: el("div", { class: "panel-notice warn" }, "A disk that failed a write is likely to fail more. Keep it only if you know why the write failed (e.g. a cable or controller fault since fixed)."),
+    submit: "Clear flag",
+    action: () => send("POST", `/pools/${encodeURIComponent(p.id)}/disks/${encodeURIComponent(m.disk_id)}/clear-replacement`),
+    done: () => { notify(`Cleared the replacement flag on ${m.disk_id}.`); rerender(); },
+  });
 }
 
 async function replaceDiskDialog(p, m) {
@@ -710,9 +724,9 @@ function scrubFact(p, sv) {
   const t = (sc && sc.total) || {};
   const found = [
     t.repaired_blocks && `${t.repaired_blocks} unreadable block(s) rewritten from a good copy`,
-    t.mismatched_blocks && `${t.mismatched_blocks} differing block(s)${t.mismatch_repaired_blocks ? `, ${t.mismatch_repaired_blocks} made equal` : ", not changed (check only)"}`,
+    t.mismatched_blocks && `${t.mismatched_blocks} differing or unreadable block(s)${t.mismatch_repaired_blocks ? `, ${t.mismatch_repaired_blocks} made equal` : ": unreadable ones rewritten from a good copy, differing ones left as they are (check only)"}`,
     t.unrecoverable_blocks && `${t.unrecoverable_blocks} block(s) no copy could supply: data there is lost`,
-    t.write_errors && `${t.write_errors} repair write(s) failed; the disk was failed out`,
+    t.write_errors && `${t.write_errors} block(s) couldn't be rewritten on a disk and are recorded as bad there: replace it`,
   ].filter(Boolean);
   const tone = t.unrecoverable_blocks || t.write_errors ? "bad" : found.length ? "warn" : "ok";
   const running = sc && sc.state === "RUNNING";
@@ -803,8 +817,11 @@ async function pool(id) {
       { title: "State", cell: memberState },
       { title: "Model", cell: (m) => m.disk.model || "-" },
       { title: "Size", num: true, cell: (m) => (m.disk.size_bytes ? humanSize(m.disk.size_bytes) : "-") },
-      { title: "", cell: (m) => redundant && can.admin && !rebuilding && p.health_status !== "UNAVAILABLE" &&
-        el("button", { class: m.state === "ACTIVE" ? "danger-quiet" : "primary", onclick: () => replaceDiskDialog(p, m) }, "Replace") },
+      { title: "", cell: (m) => can.admin && [
+        redundant && !rebuilding && p.health_status !== "UNAVAILABLE" &&
+          el("button", { class: m.state === "ACTIVE" && !m.needs_replacement ? "danger-quiet" : "primary", onclick: () => replaceDiskDialog(p, m) }, "Replace"),
+        m.needs_replacement && el("button", { class: "danger-quiet", onclick: () => clearReplacementDialog(p, m) }, "Keep disk"),
+      ].filter(Boolean) },
     ], slots, { filter: false, empty: "No disks.", state: stateOf("pool-disks") }),
     detached.length > 0 && [
       el("h3", {}, "Disks that left the pool"),

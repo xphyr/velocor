@@ -636,3 +636,18 @@ func TestTargetCredentials(t *testing.T) {
 		t.Fatal("CHAP not turned off")
 	}
 }
+
+func TestClearMemberFlags(t *testing.T) {
+	p := fakeArray(t, map[string]string{"level": "raid1"}, map[string][3]string{"sdb": {"in_sync,write_error,want_replacement", "1", ""}})
+	state := filepath.Join(p.SysRoot, "block", "md127", "md", "dev-sdb", "state")
+	if err := p.ClearMemberFlags("pool1", "sdb", "write_error"); err != nil {
+		t.Fatal(err)
+	}
+	// sysfs takes one command per write; the file here keeps the last.
+	if b, _ := os.ReadFile(state); string(b) != "-write_error" {
+		t.Fatalf("state written: %q", b)
+	}
+	if err := p.ClearMemberFlags("pool1", "sdx", "want_replacement"); err == nil {
+		t.Fatal("a member that isn't there: no error")
+	}
+}

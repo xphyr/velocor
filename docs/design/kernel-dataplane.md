@@ -301,7 +301,10 @@ range finishes, and records the range on the new member as well: that data is lo
 of it fail. Writing it again clears the range on a member that takes the write (seen on the lab
 VM: the new disk's entry went, the faulty one's stayed), so restoring the data heals it there. velod reports both (internal/dataplane/kernelplane/badblocks.go):
 each member's recorded bad blocks (`bad_block_bytes`; a note on the pool, and the
-`VelocorPoolMemberBadBlocks` warning: a copy fewer there until the disk is replaced), and how
+`VelocorPoolMemberBadBlocks` warning: a copy fewer there until the disk is replaced), whether a
+write to the member failed (md's `write_error`/`want_replacement` flags: `needs_replacement`,
+still ACTIVE as it serves I/O, but to be replaced; md forgets the flags at a restart, velod keeps
+them until another disk takes the slot or an admin clears them, which clears md's too), and how
 much of the array no in-sync member can supply (`unreadable_bytes`, worked out per level:
 every copy for RAID1, the pair holding the chunk for near-2 RAID10, any for RAID0): the pool is
 DEGRADED and `VelocorPoolDataUnreadable` fires.

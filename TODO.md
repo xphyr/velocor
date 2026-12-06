@@ -36,12 +36,6 @@ doesn't block the rest.
 
 ## Next
 
-- [ ] **P2-2 (rest). Failing disks, emulated: RAID0 and repeat after P0-7.** Done on the lab
-  VM (2026-11-20, SPDK, QEMU `blkdebug`): host reads over bad sectors are served from the
-  other copy and the bad copy rewritten; a scrub repaired both bad windows (4096 blocks), failed
-  the member whose repair write failed (pool DEGRADED, scrub paused), and the alerts fired
-  (`VelocorScrubRepaired`, `VelocorScrubRepairFailed`, `VelocorPoolFaulted`). On md: the bad-sector and rebuild cases (K-3). *Left:* the
-  scrub's repair of a bad sector and a failing repair write on md.
 - [ ] **V-1. Stale member states of a pool whose array is gone.** With none of its disks there, the
   pool is UNAVAILABLE but its members still read ACTIVE (their states are read from the array).
 - [ ] **L-7. Pools can't be expanded.** On md: (b) grow a RAID1 after every member was replaced by a

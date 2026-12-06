@@ -119,14 +119,14 @@ groups:
         labels: {severity: critical}
         annotations:
           summary: "Scrub of pool {{ $labels.pool }} couldn't rewrite a damaged copy"
-          description: "Rewriting an unreadable copy failed, so the member was failed out of the RAID. Replace the disk."
+          description: "Rewriting an unreadable copy failed. md recorded the blocks as bad on that disk, where another copy still serves them, or failed the disk out of the RAID. Either way that disk has lost redundancy there: replace it."
 
       - alert: VelocorScrubRepaired
         expr: velocor_pool_scrub_repaired_blocks > 0 or velocor_pool_scrub_mismatched_blocks > 0
         labels: {severity: warning}
         annotations:
           summary: "Scrub of pool {{ $labels.pool }} found damaged or differing copies"
-          description: "Unreadable copies were rewritten from a good one, or mirror copies differed (expected after an unclean shutdown; made equal unless the scrub only checked). Repeated findings on one disk mean it is failing: check its SMART data. Clears when the next scrub finds nothing."
+          description: "Unreadable copies were rewritten from a good one (in a check too), or mirror copies differed (expected after an unclean shutdown; made equal unless the scrub only checked). md counts both as mismatched blocks. Repeated findings on one disk mean it is failing: check its SMART data. Clears when the next scrub finds nothing."
 
       - alert: VelocorScrubOverdue
         expr: velocor_pool_scrub_overdue == 1
