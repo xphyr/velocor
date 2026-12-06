@@ -36,8 +36,6 @@ doesn't block the rest.
 
 ## Next
 
-- [ ] **V-1. Stale member states of a pool whose array is gone.** With none of its disks there, the
-  pool is UNAVAILABLE but its members still read ACTIVE (their states are read from the array).
 - [ ] **L-7. Pools can't be expanded.** On md: (b) grow a RAID1 after every member was replaced by a
   larger disk (`mdadm --grow --size=max`, `pvresize`, extend the thin pool); (a) add disks (a
   second array as another PV of the group, or a reshape). *Recommendation:* (b) first.
@@ -92,7 +90,7 @@ covers the software paths (see [docs/testing.md](docs/testing.md)).
   cut power. Write with fsync under load, cut power, verify every acknowledged write, with the
   write-cache policy on and off.
 - [ ] **P2-2 (rest). A drive that really fails.** Needs a drive with bad sectors. Scrub and
-  rebuild against real read errors (after the emulated test under Next).
+  rebuild against real read errors (the emulated test is done: docs/testing.md).
 - [ ] **C5/C6 (rest). NVMe native multipath on hardware.** The boot-disk guard and CSI device
   resolution with multipathed NVMe devices.
 

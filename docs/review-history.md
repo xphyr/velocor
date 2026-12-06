@@ -114,6 +114,10 @@ How things are tested: [testing.md](testing.md).
 
 ## Hardening (P2)
 
+- **V-1. Stale member states of a pool whose array was gone.** With none of its disks there the
+  data plane lists no array, and the members kept the states last read from it (ACTIVE) beside an
+  UNAVAILABLE pool. Slots whose disk is absent now read MISSING; they come back with the disks.
+  `TestArrayGoneMembersMissing`.
 - **P2-1. Hosts were trusted by name alone, under names made up by the driver.** Optional
   authentication per initiator group: iSCSI CHAP and mutual CHAP, NVMe/TCP DH-HMAC-CHAP (one-way
   or bidirectional); API, UI, CLI; the CSI chart's `chap.enabled` sets it on the nodes' groups.

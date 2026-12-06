@@ -453,8 +453,10 @@ func (r *Reconciler) reconcilePools(ctx context.Context, p *pass, examined bool)
 			unreadable = raids[ri].UnreadableBytes
 			lost = r.badBlocks(ctx, p, pool, members, unreadable, fail)
 		} else {
+			var present int
+			members, present = r.absentMembers(members, devs)
 			fail(store.HealthStatusUnavailable, fmt.Sprintf("array %s isn't assembled (%d/%d member disks present)",
-				pool.ArrayName, r.presentMembers(pool, devs), len(pool.DiskIDs)))
+				pool.ArrayName, present, len(members)))
 		}
 
 		// 2. The thin pool.
@@ -718,25 +720,6 @@ func leftPool(d *store.Disk, pools []*store.Pool, raids []dataplane.Array) *stor
 		return p
 	}
 	return nil
-}
-
-func (r *Reconciler) memberHandles(pool *store.Pool, devs map[string]dataplane.Device) ([]string, bool) {
-	var members []string
-	for _, id := range pool.DiskIDs {
-		d, err := r.store.GetDisk(id)
-		if err != nil || d.Handle == "" {
-			continue
-		}
-		if _, ok := devs[d.Handle]; ok {
-			members = append(members, d.Handle)
-		}
-	}
-	return members, len(members) == len(pool.DiskIDs) && len(members) > 0
-}
-
-func (r *Reconciler) presentMembers(pool *store.Pool, devs map[string]dataplane.Device) int {
-	m, _ := r.memberHandles(pool, devs)
-	return len(m)
 }
 
 // reconcileVolumes returns the set of volume IDs whose LV is present.

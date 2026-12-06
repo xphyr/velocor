@@ -190,6 +190,36 @@ func TestIncompleteArrayStaysUntouched(t *testing.T) {
 	}
 }
 
+// V-1: with none of its disks there the data plane lists no array for the pool: its members
+// read MISSING, not the ACTIVE they last were; they come back with the disks.
+func TestArrayGoneMembersMissing(t *testing.T) {
+	e := newEnv(t)
+	pool, _ := e.provision(store.RaidLevel1, "0000:01:00.0", "0000:02:00.0")
+	e.reconcile()
+	e.fake.Reboot()
+	e.fake.RemoveDisk("0000:01:00.0")
+	e.fake.RemoveDisk("0000:02:00.0")
+	e.reconcile()
+	e.reconcile() // the second pass starts from MISSING members (found in the lab: "0/0")
+	p, _ := e.st.GetPool(pool.ID)
+	if p.HealthStatus != store.HealthStatusUnavailable || !strings.Contains(p.StatusMessage, "0/2 member disks present") {
+		t.Fatalf("pool %s %q, want UNAVAILABLE", p.HealthStatus, p.StatusMessage)
+	}
+	for i, id := range []string{"disk-a", "disk-b"} {
+		if m := p.Members[i]; m.State != store.MemberStateMissing || m.DiskID != id {
+			t.Fatalf("slot %d: %+v, want MISSING %s", i, m, id)
+		}
+	}
+	e.fake.AddDisk("0000:01:00.0")
+	e.fake.AddDisk("0000:02:00.0")
+	e.reconcile()
+	e.reconcile()
+	p, _ = e.st.GetPool(pool.ID)
+	if p.HealthStatus != store.HealthStatusOnline || p.Members[0].State != store.MemberStateActive || p.Members[1].State != store.MemberStateActive {
+		t.Fatalf("disks back: %s %q %+v", p.HealthStatus, p.StatusMessage, p.Members)
+	}
+}
+
 // A pool that was degraded before the reboot comes back degraded, without an operator.
 func TestDegradedPoolComesBackAfterReboot(t *testing.T) {
 	e := newEnv(t)
