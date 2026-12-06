@@ -217,7 +217,9 @@ hack/build-qcow2.sh \
 
 Create the VM from a copy of the qcow2: UEFI firmware, a Q35 machine type, at least 4 vCPUs and
 4 GiB of memory, the qcow2 as the boot disk, the data disks
-as separate virtio-scsi or NVMe devices, and a separate NIC for the SAN if you have one. On first
+as separate virtio-scsi, virtio-blk or NVMe devices, each with a serial number (QEMU `serial=`,
+libvirt `<serial>`; a disk without a serial number or WWN is listed but can't be used, as nothing
+would identify it after a restart), and a separate NIC for the SAN if you have one. On first
 boot, read the initial admin password as described in the
 [Appliance Quickstart](#appliance-quickstart-veloctl--web-ui). Later OS upgrades come from the
 registry (`veloctl system upgrade`); there is no need to rebuild the qcow2.

@@ -709,7 +709,11 @@ func runDisk(cfg *cliConfig, args []string) error {
 		}
 		tw := newTabWriter()
 		fmt.Fprintln(tw, "ID\tNAME\tTYPE\tPCI/DEV\tSIZE(GiB)\tDRIVER\tBOOT\tCLAIMED\tPOOL\tWRITE CACHE\tDURABILITY")
+		var unusable []string
 		for _, d := range sliceOfMaps(resp["disks"]) {
+			if why := strOrEmpty(d["unsupported"]); why != "" && d["claimed"] != true {
+				unusable = append(unusable, fmt.Sprintf("  %v: %s", d["id"], why))
+			}
 			loc := fmt.Sprintf("%v", d["pci_address"])
 			if loc == "" || loc == "<nil>" {
 				loc = fmt.Sprintf("%v", d["device_path"])
@@ -733,7 +737,13 @@ func runDisk(cfg *cliConfig, args []string) error {
 				d["id"], d["name"], d["type"], loc, szGiB, d["driver_state"],
 				d["is_boot_device"], d["claimed"], strOrEmpty(d["pool_id"]), cache, durability)
 		}
-		return tw.Flush()
+		if err := tw.Flush(); err != nil {
+			return err
+		}
+		if len(unusable) > 0 {
+			fmt.Printf("\nCan't be used:\n%s\n", strings.Join(unusable, "\n"))
+		}
+		return nil
 
 	case "scan":
 		resp, err := cfg.request("POST", "/api/v1/disks:scan", map[string]any{})

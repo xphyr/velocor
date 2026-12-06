@@ -118,6 +118,11 @@ How things are tested: [testing.md](testing.md).
   data plane lists no array, and the members kept the states last read from it (ACTIVE) beside an
   UNAVAILABLE pool. Slots whose disk is absent now read MISSING; they come back with the disks.
   `TestArrayGoneMembersMissing`.
+- **P2-13. virtio-blk disks were invisible.** Discovery dropped `vdX` devices (rotational, no
+  model). A disk on the `virtio_blk` driver is now an SSD candidate (model "VirtIO block
+  device"); an SSD with neither a serial number nor a WWN is listed but can't be claimed, saying
+  why (its ID would be its kernel name, which another disk can get after a restart; veloctl
+  lists such disks under the table). Discovery test with both kinds.
 - **P2-1. Hosts were trusted by name alone, under names made up by the driver.** Optional
   authentication per initiator group: iSCSI CHAP and mutual CHAP, NVMe/TCP DH-HMAC-CHAP (one-way
   or bidirectional); API, UI, CLI; the CSI chart's `chap.enabled` sets it on the nodes' groups.

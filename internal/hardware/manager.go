@@ -219,9 +219,14 @@ func (m *Manager) DiscoverDisks() ([]*store.Disk, error) {
 			// The HBA's PCI address is shared by OS and data disks, so judge by device only.
 			isBoot := m.IsBootDevice("", filepath.Join(m.cfg.DevRoot, devName))
 			model := readSysfsString(filepath.Join(blockDir, "device", "model"))
+			// virtio-blk reports rotational=1 and no model whatever backs it: a virtual disk.
+			virtioBlk := readSymlinkBase(filepath.Join(blockDir, "device", "driver")) == "virtio_blk"
+			if virtioBlk && model == "" {
+				model = "VirtIO block device"
+			}
 
 			rotational := readSysfsString(filepath.Join(blockDir, "queue", "rotational"))
-			if rotational != "0" && !isBoot && !isVirtualDiskModel(model) {
+			if rotational != "0" && !isBoot && !isVirtualDiskModel(model) && !virtioBlk {
 				continue
 			}
 
@@ -247,6 +252,11 @@ func (m *Manager) DiscoverDisks() ([]*store.Disk, error) {
 			if wwid == "" {
 				wwid = readSysfsString(filepath.Join(blockDir, "wwid"))
 			}
+			unsupported := ""
+			if wwid == "" && serial == "" && !isBoot {
+				// Its ID would be its kernel name, which another disk can get after a restart.
+				unsupported = noIdentity
+			}
 			disks = append(disks, &store.Disk{
 				ID:               stableSSDID(wwid, serial, devName),
 				Name:             devName,
@@ -261,6 +271,7 @@ func (m *Manager) DiscoverDisks() ([]*store.Disk, error) {
 				BlockSize:        logicalBlockSize,
 				DriverState:      store.DiskDriverStateKernel,
 				IsBootDevice:     isBoot,
+				Unsupported:      unsupported,
 				HealthStatus:     store.HealthStatusOnline,
 				WriteCache:       m.writeCacheState(devName),
 				UpdatedAt:        time.Now().UTC(),
@@ -437,6 +448,10 @@ func stripPartitionSuffix(devName string) string {
 	}
 	return devName
 }
+
+// noIdentity is why a disk without a serial number or WWN can't be used.
+const noIdentity = "it reports no serial number or WWN, so Velocor couldn't tell it apart from another disk after a restart " +
+	"or a move (its kernel name can change); give the virtual disk a serial number (QEMU serial=, libvirt <serial>)"
 
 func isCandidateSSDBlockName(name string) bool {
 	return strings.HasPrefix(name, "sd") || strings.HasPrefix(name, "vd")

@@ -43,9 +43,6 @@ doesn't block the rest.
   one. Add dm-multipath on the node, and check two SAN paths in the lab for both protocols.
 - [ ] **P1-14 (rest). NVMe drives moved to another PCIe slot** aren't relinked (their ID is the PCI
   address); relinking should also raise an event, not just a log line.
-- [ ] **P2-13. virtio-blk disks are invisible.** Discovery drops `vdX` devices (`rotational=1`, no
-  model). Treat `virtio_blk` as an SSD candidate; require a serial for pool members and say why
-  a disk without one can't be used.
 - [ ] **P2-10 (rest). Recovery after an unclean stop** on the kernel stack: measure (md resyncs dirty
   regions by its bitmap). iSCSI hosts give up after `replacement_timeout` (120 s) where NVMe/TCP
   hosts wait, so raise it from the CSI node.
