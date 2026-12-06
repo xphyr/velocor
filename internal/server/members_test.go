@@ -230,3 +230,35 @@ func TestClearReplacement(t *testing.T) {
 		t.Fatalf("set again by the next pass: %v", p["members"])
 	}
 }
+
+func TestGrowPool(t *testing.T) {
+	h := newHarness(t)
+	h.addDisk("d1", "0000:01:00.0")
+	h.addDisk("d2", "0000:02:00.0")
+	id := h.pool("p1", "RAID1", "d1", "d2")
+	h.reconcile()
+	p := h.getPool(id)
+	raid, total := p["array_name"].(string), p["total_bytes"].(float64)
+	if p["growable_bytes"] != nil {
+		t.Fatalf("growable without larger disks: %v", p["growable_bytes"])
+	}
+	h.expect(h.do("POST", "/api/v1/pools/"+id+"/grow", h.admin, nil))(http.StatusBadRequest)
+
+	// A replacement a few MiB larger isn't offered as growth; disks 4 GiB larger are.
+	h.fake.SetGrowable(raid, 8<<20)
+	h.reconcile()
+	if p := h.getPool(id); p["growable_bytes"] != nil {
+		t.Fatalf("8 MiB offered: %v", p["growable_bytes"])
+	}
+	h.fake.SetGrowable(raid, 4<<30)
+	h.reconcile()
+	if p := h.getPool(id); p["growable_bytes"] != float64(4<<30) {
+		t.Fatalf("growable: %v", p["growable_bytes"])
+	}
+	resp := h.expect(h.do("POST", "/api/v1/pools/"+id+"/grow", h.admin, nil))(http.StatusOK)
+	p = resp["pool"].(map[string]any)
+	if resp["added_bytes"] != float64(4<<30) || p["growable_bytes"] != nil || p["total_bytes"].(float64) != total+float64(4<<30) {
+		t.Fatalf("after growing: added %v, growable %v, total %v (was %v)", resp["added_bytes"], p["growable_bytes"], p["total_bytes"], total)
+	}
+	h.expect(h.do("POST", "/api/v1/pools/"+id+"/grow", h.admin, nil))(http.StatusBadRequest)
+}

@@ -36,9 +36,9 @@ doesn't block the rest.
 
 ## Next
 
-- [ ] **L-7. Pools can't be expanded.** On md: (b) grow a RAID1 after every member was replaced by a
-  larger disk (`mdadm --grow --size=max`, `pvresize`, extend the thin pool); (a) add disks (a
-  second array as another PV of the group, or a reshape). *Recommendation:* (b) first.
+- [ ] **L-7 (rest). Pools can't take more disks.** A RAID1 grows onto larger replacement disks
+  (L-7 (b), done); adding disks isn't possible: a second array as another PV of the group, or a
+  reshape (RAID1 to RAID10).
 - [ ] **P1-13 (rest). iSCSI multipath.** NVMe/TCP connects every listed portal; iSCSI logs in to
   one. Add dm-multipath on the node, and check two SAN paths in the lab for both protocols.
 - [ ] **P1-14 (rest). NVMe drives moved to another PCIe slot** aren't relinked (their ID is the PCI

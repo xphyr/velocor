@@ -106,3 +106,30 @@ func TestArrayMemberWriteFailed(t *testing.T) {
 		t.Fatalf("members: %+v", a.Members)
 	}
 }
+
+func TestGrowable(t *testing.T) {
+	in := func(slot int, size uint64) kernel.MemberStatus {
+		return kernel.MemberStatus{Device: "x", Slot: slot, State: []string{"in_sync"}, Size: size}
+	}
+	const comp = 16758784 // 8 GiB disks, as md uses them
+	for _, tc := range []struct {
+		name string
+		st   kernel.ArrayStatus
+		want uint64
+	}{
+		{"same size", kernel.ArrayStatus{Level: "raid1", RaidDisks: 2, ComponentSectors: comp, Members: []kernel.MemberStatus{in(0, comp), in(1, comp)}}, 0},
+		{"one replaced", kernel.ArrayStatus{Level: "raid1", RaidDisks: 2, ComponentSectors: comp, Members: []kernel.MemberStatus{in(0, 25147392), in(1, comp)}}, 0},
+		{"both replaced (lab: 8 -> 12 GiB)", kernel.ArrayStatus{Level: "raid1", RaidDisks: 2, ComponentSectors: comp, Members: []kernel.MemberStatus{in(0, 25147392), in(1, 25147392)}},
+			(25147392 - comp) * 512},
+		{"the smaller one counts", kernel.ArrayStatus{Level: "raid1", RaidDisks: 2, ComponentSectors: comp, Members: []kernel.MemberStatus{in(0, 25147392), in(1, comp+2*1024*1024)}},
+			1 << 30},
+		{"degraded", kernel.ArrayStatus{Level: "raid1", RaidDisks: 2, Degraded: 1, ComponentSectors: comp, Members: []kernel.MemberStatus{in(0, 25147392)}}, 0},
+		{"a spare doesn't count", kernel.ArrayStatus{Level: "raid1", RaidDisks: 2, ComponentSectors: comp, Members: []kernel.MemberStatus{in(0, 25147392), in(1, 25147392),
+			{Device: "y", Slot: -1, State: []string{"spare"}, Size: comp}}}, (25147392 - comp) * 512},
+		{"raid10: not yet", kernel.ArrayStatus{Level: "raid10", RaidDisks: 2, ComponentSectors: comp, Members: []kernel.MemberStatus{in(0, 25147392), in(1, 25147392)}}, 0},
+	} {
+		if got := growable(&tc.st); got != tc.want {
+			t.Errorf("%s: %d, want %d", tc.name, got, tc.want)
+		}
+	}
+}

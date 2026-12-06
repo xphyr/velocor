@@ -818,7 +818,7 @@ func runDisk(cfg *cliConfig, args []string) error {
 
 func runPool(cfg *cliConfig, args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("subcommand required: list | get | create | set-space | replace | start-degraded | clear-replacement | release-disk | scrub | importable | import | delete")
+		return fmt.Errorf("subcommand required: list | get | create | set-space | replace | start-degraded | grow | clear-replacement | release-disk | scrub | importable | import | delete")
 	}
 	switch args[0] {
 	case "importable", "import":
@@ -888,6 +888,9 @@ func runPool(cfg *cliConfig, args []string) error {
 			humanBytes(uint64FromAny(p["committed_bytes"])), humanBytes(uint64FromAny(p["available_bytes"])))
 		fmt.Printf("Policy:  overcommit up to %vx, reserve %v%%, warning at %v%%, critical at %v%% (unset = default)\n",
 			orDefault(sp["max_overcommit"], 1.0), orDefault(sp["reserve_percent"], 5.0), orDefault(sp["warning_percent"], 80.0), orDefault(sp["critical_percent"], 90.0))
+		if n := uint64FromAny(p["growable_bytes"]); n > 0 {
+			fmt.Printf("Growth:  every disk has %s more room: `veloctl pool grow %v`\n", humanBytes(n), p["id"])
+		}
 		if n := uint64FromAny(p["unreadable_bytes"]); n > 0 {
 			fmt.Printf("Lost:    %s can't be read from any disk (bad blocks on every copy)\n", humanBytes(n))
 			for _, l := range sliceOfMaps(p["lost_data"]) {
@@ -1008,6 +1011,19 @@ func runPool(cfg *cliConfig, args []string) error {
 	case "scrub":
 		return runPoolScrub(cfg, args[1:])
 
+	case "grow":
+		if len(args) < 2 {
+			return fmt.Errorf("usage: veloctl pool grow <pool-id>")
+		}
+		resp, err := cfg.request("POST", "/api/v1/pools/"+args[1]+"/grow", nil)
+		if err != nil {
+			return err
+		}
+		if cfg.jsonOutput {
+			return printJSON(resp)
+		}
+		fmt.Printf("Grew pool %s: %s more space\n", args[1], humanBytes(uint64FromAny(resp["added_bytes"])))
+		return nil
 	case "clear-replacement":
 		if len(args) < 3 {
 			return fmt.Errorf("usage: veloctl pool clear-replacement <pool-id> <disk-id>")

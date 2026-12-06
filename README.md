@@ -356,6 +356,16 @@ veloctl pool scrub <pool-id>                           # current or last scrub a
 veloctl pool scrub <pool-id> --start                   # scrub now, outside the window
 ```
 
+A RAID1 pool grows once each of its disks has been replaced by a larger one (`veloctl pool
+replace`, one disk at a time, waiting for each rebuild): the pool then shows how much room it
+has to grow (`growable_bytes`, from 1 GiB), and `veloctl pool grow <pool-id>` (or Grow on the
+pool's page) makes the RAID use the larger disks and adds the space to the pool, online. Adding
+disks to a pool isn't possible yet.
+
+A disk that failed a write but stayed in its RAID is flagged for replacement
+(`needs_replacement`) until it is replaced; `veloctl pool clear-replacement <pool-id> <disk-id>`
+(Keep disk on the pool's page) clears the flag if you keep it.
+
 ### 4. Provision Volumes, Snapshots & Manual SAN Exports
 
 ```bash

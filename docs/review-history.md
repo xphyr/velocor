@@ -199,6 +199,17 @@ How things are tested: [testing.md](testing.md).
   identical. The chart's `--reuse-values` upgrade bug found there was fixed (11a14b2). 3705715
   (2026-11-20). Open: a backup tool that uses the API (TODO.md).
 
+## Pool growth (L-7)
+
+- **L-7 (b). A RAID1 grows onto larger disks.** Once each disk was replaced by a larger one, md's
+  own sizes of the members cover the new disks but the array keeps the old size. The data plane
+  reports the room (`growable_bytes` on the pool, from 1 GiB, so a replacement a few MiB larger
+  offers nothing); `POST /api/v1/pools/{id}/grow` (veloctl `pool grow`, Grow in the UI) runs
+  `mdadm --grow --size=max`, `pvresize`, and extends the thin pool's metadata and data to the
+  share of the group a new pool would get, online; a retry finishes the thin pool if that step
+  failed. RAID1 only; adding disks is L-7 (rest). `TestPoolGrowsOntoLargerDisks` (root, loop
+  devices), `TestGrowPool`.
+
 ## Build, packaging and CI (B)
 
 - **B1/B2.** The OS image embeds the velod and SPDK images built in the same run, referenced by

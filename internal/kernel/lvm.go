@@ -103,6 +103,18 @@ func (p *Plane) CreatePool(ctx context.Context, s PoolSpec) (err error) {
 	return err
 }
 
+// ResizePV grows the physical volume on device to the device's size.
+func (p *Plane) ResizePV(ctx context.Context, device string) error {
+	_, err := p.lvm(ctx, "pvresize", "--quiet", device)
+	return err
+}
+
+// ExtendThinPool grows a thin pool's data to sizeBytes, online.
+func (p *Plane) ExtendThinPool(ctx context.Context, vg, thin string, sizeBytes uint64) error {
+	_, err := p.lvm(ctx, "lvextend", "--quiet", "--size", fmt.Sprintf("%db", sizeBytes), vg+"/"+thin)
+	return err
+}
+
 // GrowPoolMetadata grows a thin pool's metadata to sizeBytes, online (LVM grows its spare copy
 // with it).
 func (p *Plane) GrowPoolMetadata(ctx context.Context, vg, thin string, sizeBytes uint64) error {

@@ -673,6 +673,16 @@ async function replaceDiskDialog(p, m) {
   });
 }
 
+function growPoolDialog(p) {
+  openDialog({
+    title: `Grow ${p.name}`,
+    intro: `The RAID grows by ${humanSize(p.growable_bytes)} on each disk, then the pool's space with it. Volumes keep serving I/O; md copies the new part of the mirror in the background.`,
+    submit: "Grow",
+    action: () => send("POST", `/pools/${encodeURIComponent(p.id)}/grow`),
+    done: (r) => { notify(`Grew ${p.name} by ${humanSize((r && r.added_bytes) || 0)} of space.`); rerender(); },
+  });
+}
+
 function startDegradedDialog(p) {
   confirmDialog({
     title: `Start ${p.name} without its missing disk`,
@@ -792,6 +802,9 @@ async function pool(id) {
         "Bad blocks are recorded on every copy of this much of the pool: reading it fails until it is written again. Restore the affected volumes from backups."),
         lostList(p, [...volumes, ...deletedVols])]),
       fact("Space", [spacePill(p), poolBar(p), SPACE_HINT[p.space_state] && el("span", { class: "sub" }, SPACE_HINT[p.space_state])]),
+      p.growable_bytes > 0 && fact("Room to grow", [`${humanSize(p.growable_bytes)} more on every disk`, el("span", { class: "sub" },
+        "Each disk was replaced by a larger one; the RAID still uses the old size."),
+        can.admin && el("button", { id: "grow-pool", onclick: () => growPoolDialog(p) }, "Grow")]),
       fact("Committed", [`${humanSize(p.committed_bytes || 0)} promised`, el("span", { class: "sub" },
         `${humanSize(p.available_bytes || 0)} more accepted. Committed counts every volume as if fully written, plus what snapshots hold.`)]),
       fact("Space policy", [

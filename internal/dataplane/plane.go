@@ -67,6 +67,11 @@ type Plane interface {
 	AddMember(ctx context.Context, array, member string) error
 	// RemoveMember takes a member out of whichever array holds it.
 	RemoveMember(ctx context.Context, member string) error
+	// GrowArray makes an array use all the room its members have (Array.GrowableBytes).
+	GrowArray(ctx context.Context, array string) error
+	// GrowThinPool grows a thin pool into room its array gained (GrowArray), keeping the share
+	// of it a new pool would get, and returns how much the pool's data grew (0: no new room).
+	GrowThinPool(ctx context.Context, uuid string) (uint64, error)
 	// ClearWriteFailed clears an array member's failed-write flag (ArrayMember.WriteFailed),
 	// once an operator has decided to keep the disk.
 	ClearWriteFailed(ctx context.Context, member string) error
@@ -206,6 +211,10 @@ type Array struct {
 	// every copy. Reads (and writes) there fail; the data is lost. 0 where the backend keeps
 	// no bad-block log.
 	UnreadableBytes uint64
+	// GrowableBytes is how much larger the array can be made (GrowArray): every member has
+	// that much room beyond what the array uses, as when each disk of a RAID1 was replaced by
+	// a larger one. 0 while it is degraded or rebuilding.
+	GrowableBytes uint64
 }
 
 // What lost data held (LostExtent.Kind).

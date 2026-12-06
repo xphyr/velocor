@@ -439,7 +439,7 @@ func (r *Reconciler) reconcilePools(ctx context.Context, p *pass, examined bool)
 		ri := slices.IndexFunc(raids, func(rb dataplane.Array) bool { return rb.Name == pool.ArrayName })
 		raidOnline := false
 		members := store.PoolMembers(pool)
-		var unreadable uint64
+		var unreadable, growable uint64
 		var lost []store.LostExtent
 		if ri >= 0 {
 			v := r.viewRaid(ctx, pool, &raids[ri], raids, disks, devs)
@@ -451,6 +451,9 @@ func (r *Reconciler) reconcilePools(ctx context.Context, p *pass, examined bool)
 				fail(v.health, "RAID "+pool.ArrayName+" is "+string(v.health))
 			}
 			unreadable = raids[ri].UnreadableBytes
+			if raids[ri].GrowableBytes >= store.GrowMinBytes {
+				growable = raids[ri].GrowableBytes
+			}
 			lost = r.badBlocks(ctx, p, pool, members, unreadable, fail)
 		} else {
 			var present int
@@ -506,6 +509,10 @@ func (r *Reconciler) reconcilePools(ctx context.Context, p *pass, examined bool)
 			if ri >= 0 && (cur.UnreadableBytes != unreadable || !slices.Equal(cur.LostData, lost)) {
 				changed = true
 				cur.UnreadableBytes, cur.LostData = unreadable, lost
+			}
+			if cur.GrowableBytes != growable {
+				changed = true
+				cur.GrowableBytes = growable
 			}
 			if !membersEqual(store.PoolMembers(cur), members) || len(cur.Members) == 0 {
 				changed = true
