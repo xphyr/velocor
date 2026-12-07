@@ -932,3 +932,67 @@ func TestThinMetadataGrows(t *testing.T) {
 	dev, _ := e.volume("vol-m", 16*mib) // the pool still works
 	fill(t, dev, 0, 16*mib, 11)
 }
+
+// L-7 (b): a RAID1 whose disks were each replaced by a larger one grows into them, the array
+// first, then the volume group and the thin pool; the data stays, and a second grow is a no-op.
+func TestPoolGrowsOntoLargerDisks(t *testing.T) {
+	e := newEnv(t)
+	e.pool()
+	before, err := e.p.ThinPools(e.ctx, e.vg, "")
+	if err != nil || len(before) != 1 {
+		t.Fatalf("thin pool %+v %v", before, err)
+	}
+	if a := e.arrayOf(); a.GrowableBytes != 0 {
+		t.Fatalf("growable before any replacement: %d", a.GrowableBytes)
+	}
+	if err := e.p.GrowArray(e.ctx, e.array); !errors.Is(err, dataplane.ErrUnsupported) {
+		t.Fatalf("grow with no room: %v", err)
+	}
+	dev, _ := e.volume("vol-g", 64*mib)
+	fill(t, dev, 0, 64*mib, 12)
+	for slot := range 2 {
+		n, _ := e.disk(2 << 30)
+		if err := e.p.RemoveMember(e.ctx, e.disks[slot]); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.p.AddMember(e.ctx, e.array, n); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "the rebuild", 180*time.Second, func() bool {
+			a := e.arrayOf()
+			return a.Operational == 2 && a.Rebuild == nil && a.Members[slot].Name == n
+		})
+		if a := e.arrayOf(); slot == 0 && a.GrowableBytes != 0 {
+			t.Fatalf("growable with one disk still small: %d", a.GrowableBytes)
+		}
+		e.disks[slot] = n
+	}
+	a := e.arrayOf()
+	if a.GrowableBytes < 1000*mib || a.GrowableBytes > 1<<30 {
+		t.Fatalf("growable after both replacements: %d", a.GrowableBytes)
+	}
+	if err := e.p.GrowArray(e.ctx, e.array); err != nil {
+		t.Fatal(err)
+	}
+	if a := e.arrayOf(); a.GrowableBytes != 0 {
+		t.Fatalf("growable after growing: %d", a.GrowableBytes)
+	}
+	added, err := e.p.GrowThinPool(e.ctx, e.poolU)
+	if err != nil || added < 800*mib {
+		t.Fatalf("thin pool grew by %d: %v", added, err)
+	}
+	after, _ := e.p.ThinPools(e.ctx, e.vg, "")
+	if after[0].TotalBytes != before[0].TotalBytes+added {
+		t.Errorf("thin pool %d -> %d, added %d", before[0].TotalBytes, after[0].TotalBytes, added)
+	}
+	if n, err := e.p.GrowThinPool(e.ctx, e.poolU); n != 0 || err != nil {
+		t.Errorf("second grow: %d %v", n, err)
+	}
+	verify(t, dev, 0, 64*mib, 12)
+	// More data than the old pool could hold (it fails writes with ENOSPC when full).
+	size := int64(before[0].TotalBytes) + 128*mib
+	big, _ := e.volume("vol-big", uint64(size))
+	fill(t, big, 0, size, 13)
+	verify(t, big, 0, size, 13)
+	t.Logf("thin pool %d -> %d bytes", before[0].TotalBytes, after[0].TotalBytes)
+}

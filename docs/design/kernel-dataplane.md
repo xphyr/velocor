@@ -204,7 +204,7 @@ velod ── mdadm / lvm2 / dmsetup / configfs ──^
 | Flush / write cache (P0-4, L-1) | passes through; nvmet advertises VWC when the device has a cache | L-1 closes |
 | Discard | passes through dm-thin (reclaims) to md to drives | `issue_discards` in lvm.conf |
 | Full pool | `error_if_no_space=1` on the thin pool (`lvchange --errorwhenfull y`; `lvcreate` refuses the flag for a thin pool) → ENOSPC → NVMe Capacity Exceeded | L-6 closes; thin **metadata** full is a new failure mode (§6) |
-| Grow (L-7) | replace members with larger disks → `mdadm --grow --size max` → `pvresize` → `lvextend` the thin pool; or `mdadm --grow --raid-devices` on RAID10 | |
+| Grow (L-7) | replace members with larger disks → `mdadm --grow --size max` → `pvresize` → `lvextend` the thin pool; or `mdadm --grow --raid-devices` on RAID10 | RAID1 onto larger disks done (L-7 (b)); adding disks open |
 | RAID10 (L-4), parity (L-3) | md levels 10, 5, 6 (`--consistency-policy=ppl` or a journal) | a configuration choice |
 | Bad sector on the last copy (P0-7) | md returns EIO for that I/O and keeps the array; rewriting the block heals it | the acceptance test for the new stack; passes in the spike (`TestLastCopyReadErrorKeepsThePool`) |
 | Unclean shutdown | write-intent bitmap resync | SPDK had none |

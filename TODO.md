@@ -36,18 +36,13 @@ doesn't block the rest.
 
 ## Next
 
-- [ ] **V-1. Stale member states of a pool whose array is gone.** With none of its disks there, the
-  pool is UNAVAILABLE but its members still read ACTIVE (their states are read from the array).
-- [ ] **L-7. Pools can't be expanded.** On md: (b) grow a RAID1 after every member was replaced by a
-  larger disk (`mdadm --grow --size=max`, `pvresize`, extend the thin pool); (a) add disks (a
-  second array as another PV of the group, or a reshape). *Recommendation:* (b) first.
+- [ ] **L-7 (rest). Pools can't take more disks.** A RAID1 grows onto larger replacement disks
+  (L-7 (b), done); adding disks isn't possible: a second array as another PV of the group, or a
+  reshape (RAID1 to RAID10).
 - [ ] **P1-13 (rest). iSCSI multipath.** NVMe/TCP connects every listed portal; iSCSI logs in to
   one. Add dm-multipath on the node, and check two SAN paths in the lab for both protocols.
 - [ ] **P1-14 (rest). NVMe drives moved to another PCIe slot** aren't relinked (their ID is the PCI
   address); relinking should also raise an event, not just a log line.
-- [ ] **P2-13. virtio-blk disks are invisible.** Discovery drops `vdX` devices (`rotational=1`, no
-  model). Treat `virtio_blk` as an SSD candidate; require a serial for pool members and say why
-  a disk without one can't be used.
 - [ ] **P2-10 (rest). Recovery after an unclean stop** on the kernel stack: measure (md resyncs dirty
   regions by its bitmap). iSCSI hosts give up after `replacement_timeout` (120 s) where NVMe/TCP
   hosts wait, so raise it from the CSI node.
@@ -92,7 +87,7 @@ covers the software paths (see [docs/testing.md](docs/testing.md)).
   cut power. Write with fsync under load, cut power, verify every acknowledged write, with the
   write-cache policy on and off.
 - [ ] **P2-2 (rest). A drive that really fails.** Needs a drive with bad sectors. Scrub and
-  rebuild against real read errors (after the emulated test under Next).
+  rebuild against real read errors (the emulated test is done: docs/testing.md).
 - [ ] **C5/C6 (rest). NVMe native multipath on hardware.** The boot-disk guard and CSI device
   resolution with multipathed NVMe devices.
 

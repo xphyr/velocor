@@ -439,7 +439,7 @@ func (r *Reconciler) reconcilePools(ctx context.Context, p *pass, examined bool)
 		ri := slices.IndexFunc(raids, func(rb dataplane.Array) bool { return rb.Name == pool.ArrayName })
 		raidOnline := false
 		members := store.PoolMembers(pool)
-		var unreadable uint64
+		var unreadable, growable uint64
 		var lost []store.LostExtent
 		if ri >= 0 {
 			v := r.viewRaid(ctx, pool, &raids[ri], raids, disks, devs)
@@ -451,10 +451,15 @@ func (r *Reconciler) reconcilePools(ctx context.Context, p *pass, examined bool)
 				fail(v.health, "RAID "+pool.ArrayName+" is "+string(v.health))
 			}
 			unreadable = raids[ri].UnreadableBytes
+			if raids[ri].GrowableBytes >= store.GrowMinBytes {
+				growable = raids[ri].GrowableBytes
+			}
 			lost = r.badBlocks(ctx, p, pool, members, unreadable, fail)
 		} else {
+			var present int
+			members, present = r.absentMembers(members, devs)
 			fail(store.HealthStatusUnavailable, fmt.Sprintf("array %s isn't assembled (%d/%d member disks present)",
-				pool.ArrayName, r.presentMembers(pool, devs), len(pool.DiskIDs)))
+				pool.ArrayName, present, len(members)))
 		}
 
 		// 2. The thin pool.
@@ -504,6 +509,10 @@ func (r *Reconciler) reconcilePools(ctx context.Context, p *pass, examined bool)
 			if ri >= 0 && (cur.UnreadableBytes != unreadable || !slices.Equal(cur.LostData, lost)) {
 				changed = true
 				cur.UnreadableBytes, cur.LostData = unreadable, lost
+			}
+			if cur.GrowableBytes != growable {
+				changed = true
+				cur.GrowableBytes = growable
 			}
 			if !membersEqual(store.PoolMembers(cur), members) || len(cur.Members) == 0 {
 				changed = true
@@ -718,25 +727,6 @@ func leftPool(d *store.Disk, pools []*store.Pool, raids []dataplane.Array) *stor
 		return p
 	}
 	return nil
-}
-
-func (r *Reconciler) memberHandles(pool *store.Pool, devs map[string]dataplane.Device) ([]string, bool) {
-	var members []string
-	for _, id := range pool.DiskIDs {
-		d, err := r.store.GetDisk(id)
-		if err != nil || d.Handle == "" {
-			continue
-		}
-		if _, ok := devs[d.Handle]; ok {
-			members = append(members, d.Handle)
-		}
-	}
-	return members, len(members) == len(pool.DiskIDs) && len(members) > 0
-}
-
-func (r *Reconciler) presentMembers(pool *store.Pool, devs map[string]dataplane.Device) int {
-	m, _ := r.memberHandles(pool, devs)
-	return len(m)
 }
 
 // reconcileVolumes returns the set of volume IDs whose LV is present.

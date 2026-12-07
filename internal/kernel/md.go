@@ -117,6 +117,15 @@ func (p *Plane) RemoveMember(ctx context.Context, name, dev string) error {
 	return err
 }
 
+// GrowArray makes the array use all of its members' room: once every member of a RAID1 was
+// replaced by a larger disk, md's own sizes of them (dev-*/size) cover the larger disks but the
+// array still uses the old size until told.
+func (p *Plane) GrowArray(ctx context.Context, name string) error {
+	defer p.DropInventory()
+	_, err := p.Run.Run(ctx, "mdadm", "--grow", p.ArrayPath(name), "--size=max")
+	return err
+}
+
 // ClearMemberFlags clears flags md set on a member (e.g. "write_error", "want_replacement"),
 // through its sysfs state file. md keeps them in memory only: a restart clears them too.
 func (p *Plane) ClearMemberFlags(name, kname string, flags ...string) error {
@@ -171,8 +180,10 @@ type ArrayStatus struct {
 	SyncTotal      uint64
 	MismatchCnt    uint64 // sectors found different by the last check/repair
 	ChunkSectors   uint64 // chunk size of a striped level (raid0, raid10), in sectors
-	Layout         int    // raid10: md's layout number (0x102: near-2)
-	Members        []MemberStatus
+	// ComponentSectors is how much of each member the array uses (md's component_size).
+	ComponentSectors uint64
+	Layout           int // raid10: md's layout number (0x102: near-2)
+	Members          []MemberStatus
 }
 
 // SectorRange is a range of 512-byte sectors.
@@ -239,6 +250,9 @@ func (p *Plane) ArrayStatus(name string) (*ArrayStatus, error) {
 		st.ChunkSectors = b / 512
 	}
 	st.Layout, _ = strconv.Atoi(rd("layout"))
+	if kib, err := strconv.ParseUint(rd("component_size"), 10, 64); err == nil {
+		st.ComponentSectors = kib * 2
+	}
 	if done, total, ok := strings.Cut(rd("sync_completed"), "/"); ok {
 		st.SyncDone, _ = strconv.ParseUint(strings.TrimSpace(done), 10, 64)
 		st.SyncTotal, _ = strconv.ParseUint(strings.TrimSpace(total), 10, 64)

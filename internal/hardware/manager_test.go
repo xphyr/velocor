@@ -2,6 +2,7 @@ package hardware
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -107,6 +108,27 @@ func TestHardwareDiscoveryBootGuardAndVFIOBinding(t *testing.T) {
 		t.Fatalf("symlink sdd device: %v", err)
 	}
 
+	// virtio-blk disks (P2-13): rotational=1 and no model; vdb has a serial, vdc none.
+	virtioDrv := filepath.Join(sysfs, "bus", "virtio", "drivers", "virtio_blk")
+	if err := os.MkdirAll(virtioDrv, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for i, vd := range []string{"vdb", "vdc"} {
+		dev := filepath.Join(sysfs, "devices", "pci0000:00", fmt.Sprintf("0000:00:0%d.0", 5+i), fmt.Sprintf("virtio%d", 3+i))
+		if err := os.MkdirAll(dev, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(virtioDrv, filepath.Join(dev, "driver")); err != nil {
+			t.Fatal(err)
+		}
+		mustWriteFile(t, filepath.Join(sysfs, "block", vd, "queue", "rotational"), "1\n")
+		mustWriteFile(t, filepath.Join(sysfs, "block", vd, "size"), "419430400\n")
+		if err := os.Symlink(dev, filepath.Join(sysfs, "block", vd, "device")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustWriteFile(t, filepath.Join(sysfs, "block", "vdb", "serial"), "VBLK0001\n")
+
 	mgr, err := NewManager(Config{
 		SysfsRoot: sysfs,
 		ProcRoot:  procfs,
@@ -132,8 +154,9 @@ func TestHardwareDiscoveryBootGuardAndVFIOBinding(t *testing.T) {
 	}
 	// Expect 5 disks: nvme-0000-00-04-0 (boot), nvme-0000-01-00-0 (data), ssd-sda (boot), ssd-SSD-SDB-01 (data, serial-based ID), ssd-sdd (virtual data).
 	// Bare rotational HDD sdc must be ignored.
-	if len(disks) != 5 {
-		t.Fatalf("expected 5 disks, got %d: %+v", len(disks), disks)
+	// Plus the virtio-blk disks: ssd-VBLK0001 and ssd-vdc.
+	if len(disks) != 7 {
+		t.Fatalf("expected 7 disks, got %d: %+v", len(disks), disks)
 	}
 
 	byID := make(map[string]*store.Disk)
@@ -155,6 +178,17 @@ func TestHardwareDiscoveryBootGuardAndVFIOBinding(t *testing.T) {
 	}
 	if byID["ssd-sdd"] == nil || byID["ssd-sdd"].IsBootDevice {
 		t.Fatalf("expected virtual QEMU HARDDISK sdd to be discovered as non-boot: %+v", byID["ssd-sdd"])
+	}
+	// Without a serial number or WWN a disk is listed but can't be used; the boot disk (sda,
+	// none either) isn't marked.
+	if !strings.Contains(byID["ssd-sdd"].Unsupported, "no serial number or WWN") || byID["ssd-sda"].Unsupported != "" || byID["ssd-SSD-SDB-01"].Unsupported != "" {
+		t.Fatalf("unsupported: sdd %q, sda %q, sdb %q", byID["ssd-sdd"].Unsupported, byID["ssd-sda"].Unsupported, byID["ssd-SSD-SDB-01"].Unsupported)
+	}
+	if v := byID["ssd-VBLK0001"]; v == nil || v.Name != "vdb" || v.Model != "VirtIO block device" || v.Unsupported != "" || v.Type != store.DiskTypeSSD {
+		t.Fatalf("virtio-blk vdb: %+v", v)
+	}
+	if v := byID["ssd-vdc"]; v == nil || !strings.Contains(v.Unsupported, "serial") {
+		t.Fatalf("virtio-blk vdc without a serial: %+v", v)
 	}
 
 	// The boot NVMe controller can't be rebound.

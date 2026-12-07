@@ -114,6 +114,15 @@ How things are tested: [testing.md](testing.md).
 
 ## Hardening (P2)
 
+- **V-1. Stale member states of a pool whose array was gone.** With none of its disks there the
+  data plane lists no array, and the members kept the states last read from it (ACTIVE) beside an
+  UNAVAILABLE pool. Slots whose disk is absent now read MISSING; they come back with the disks.
+  `TestArrayGoneMembersMissing`.
+- **P2-13. virtio-blk disks were invisible.** Discovery dropped `vdX` devices (rotational, no
+  model). A disk on the `virtio_blk` driver is now an SSD candidate (model "VirtIO block
+  device"); an SSD with neither a serial number nor a WWN is listed but can't be claimed, saying
+  why (its ID would be its kernel name, which another disk can get after a restart; veloctl
+  lists such disks under the table). Discovery test with both kinds.
 - **P2-1. Hosts were trusted by name alone, under names made up by the driver.** Optional
   authentication per initiator group: iSCSI CHAP and mutual CHAP, NVMe/TCP DH-HMAC-CHAP (one-way
   or bidirectional); API, UI, CLI; the CSI chart's `chap.enabled` sets it on the nodes' groups.
@@ -189,6 +198,17 @@ How things are tested: [testing.md](testing.md).
   Lab on both clusters with upstream's verifier: block lists exact, reconstructed volumes
   identical. The chart's `--reuse-values` upgrade bug found there was fixed (11a14b2). 3705715
   (2026-11-20). Open: a backup tool that uses the API (TODO.md).
+
+## Pool growth (L-7)
+
+- **L-7 (b). A RAID1 grows onto larger disks.** Once each disk was replaced by a larger one, md's
+  own sizes of the members cover the new disks but the array keeps the old size. The data plane
+  reports the room (`growable_bytes` on the pool, from 1 GiB, so a replacement a few MiB larger
+  offers nothing); `POST /api/v1/pools/{id}/grow` (veloctl `pool grow`, Grow in the UI) runs
+  `mdadm --grow --size=max`, `pvresize`, and extends the thin pool's metadata and data to the
+  share of the group a new pool would get, online; a retry finishes the thin pool if that step
+  failed. RAID1 only; adding disks is L-7 (rest). `TestPoolGrowsOntoLargerDisks` (root, loop
+  devices), `TestGrowPool`.
 
 ## Build, packaging and CI (B)
 

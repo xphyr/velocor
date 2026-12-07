@@ -41,6 +41,30 @@ func diskLabel(id string) string {
 	return "disk " + id
 }
 
+// absentMembers marks the slots of a pool whose array the data plane doesn't list (none of its
+// disks is there, typically) whose disk is absent as MISSING: their last states, read from the
+// array, no longer hold. A slot whose disk is present keeps its state, as a waiting array shows
+// it; failed and empty slots stay as they are. present counts the slots whose disk is there.
+func (r *Reconciler) absentMembers(members []store.PoolMember, devs map[string]dataplane.Device) (out []store.PoolMember, present int) {
+	out = slices.Clone(members)
+	for i, m := range out {
+		if m.DiskID == "" {
+			continue
+		}
+		if d, err := r.store.GetDisk(m.DiskID); err == nil && d.Handle != "" {
+			if _, ok := devs[d.Handle]; ok {
+				present++
+				continue
+			}
+		}
+		if m.State == store.MemberStateFailed || m.State == store.MemberStateMissing {
+			continue
+		}
+		out[i] = store.PoolMember{Slot: m.Slot, DiskID: m.DiskID, State: store.MemberStateMissing, NeedsReplacement: m.NeedsReplacement}
+	}
+	return out, present
+}
+
 // viewRaid derives a pool's member states and health from the data plane's view of its array.
 // The data plane is the source of truth for slot membership; the store supplies which disk a
 // now-empty slot held. md resumes an interrupted rebuild itself (after a restart too), so a

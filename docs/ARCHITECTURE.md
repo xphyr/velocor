@@ -10,7 +10,7 @@
    - **Control plane (`velocor-velod` container):** Runs `velod`, owning hardware discovery, desired-state persistence (`/var/lib/velocor/velocor.db`), reconciliation, authentication, Prometheus metrics, and the REST/OpenAPI API. It runs the storage tools in the host's namespaces and is never in the I/O path: restarting or upgrading velod doesn't interrupt I/O. An OS upgrade needs a reboot, which does.
 
 2. **Disks:**
-   - **NVMe** and **SATA/SAS SSDs** stay on their kernel drivers. velod knows a disk by a stable link (an NVMe drive's by-path link, else a by-id link, a WWN first).
+   - **NVMe** and **SATA/SAS SSDs** (and, in a VM, virtio-blk and virtio-scsi disks) stay on their kernel drivers. velod knows a disk by a stable link (an NVMe drive's by-path link, else a by-id link, a WWN first); an SSD with neither a serial number nor a WWN can't be used.
    - **Boot Disk Safety Guard:** `velod` resolves the backing block devices and PCIe BDF addresses for `/`, `/boot`, `/boot/efi`, and `/sysroot` and marks them `is_boot_device = true` so the OS drive can never be claimed or formatted.
 
 3. **Pool & volume hierarchy:**

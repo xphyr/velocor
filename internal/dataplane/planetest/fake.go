@@ -82,6 +82,8 @@ type array struct {
 	scrub             *dataplane.Scrub
 	scrubStarts       []uint64
 	pool              *pool
+	growable          uint64 // room its members have beyond what it uses (SetGrowable)
+	grown             uint64 // grown by GrowArray, not yet taken by the thin pool
 }
 
 type pool struct {
@@ -673,6 +675,9 @@ func (f *Fake) Arrays(context.Context) ([]dataplane.Array, error) {
 		if a.level == "raid0" {
 			x.Operational = uint32(len(a.slots))
 		}
+		if x.Rebuild == nil && x.Operational == x.Slots {
+			x.GrowableBytes = a.growable
+		}
 		if a.scrub != nil {
 			f.advanceScrub(a)
 			sc := *a.scrub
@@ -1034,6 +1039,46 @@ func (f *Fake) CreateThinPool(_ context.Context, arrayName, name string) (string
 		return "", err
 	}
 	return a.pool.uuid, nil
+}
+
+// SetGrowable gives an array's members room beyond what it uses, as larger replacement disks do.
+func (f *Fake) SetGrowable(arrayName string, bytes uint64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.arrayNamed(arrayName).growable = bytes
+}
+
+func (f *Fake) GrowArray(_ context.Context, arrayName string) error {
+	done, err := f.begin("GrowArray")
+	if err != nil {
+		return err
+	}
+	a := f.arrayNamed(arrayName)
+	if a == nil || !a.running {
+		return done(notFound("array %s not found", arrayName))
+	}
+	if a.growable == 0 {
+		return done(fmt.Errorf("%w: array %s has no room to grow into", dataplane.ErrUnsupported, arrayName))
+	}
+	a.grown += a.growable
+	a.growable = 0
+	return done(nil)
+}
+
+func (f *Fake) GrowThinPool(_ context.Context, uuid string) (uint64, error) {
+	done, err := f.begin("GrowThinPool")
+	if err != nil {
+		return 0, err
+	}
+	for _, a := range f.arrays {
+		if a.running && a.pool != nil && a.pool.uuid == uuid {
+			n := a.grown / ChunkBytes
+			a.pool.chunks += n
+			a.grown = 0
+			return n * ChunkBytes, done(nil)
+		}
+	}
+	return 0, done(notFound("thin pool %s not found", uuid))
 }
 
 // PoolGeneration is how often a thin pool was created under a name.

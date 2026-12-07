@@ -84,6 +84,9 @@ func (p *Plane) arrayOf(name string, st *kernel.ArrayStatus) dataplane.Array {
 			a.Rebuild = &dataplane.Rebuild{Target: a.Members[m.Slot].Name, Percent: pct}
 		}
 	}
+	if a.Rebuild == nil {
+		a.GrowableBytes = growable(st)
+	}
 	a.Scrub = p.scrubOf(name, st)
 	a.UnreadableBytes = unreadableOf(st).sectors * 512
 	return a
@@ -158,6 +161,104 @@ func (p *Plane) AddMember(ctx context.Context, array, member string) error {
 }
 
 // RemoveMember fails a member and takes it out of its array.
+// growable is how much a RAID1 could grow (md's sizes of its members beyond the array's
+// component size), in whole MiB; 0 unless every slot holds an in-sync member.
+func growable(st *kernel.ArrayStatus) uint64 {
+	if st.Level != "raid1" || st.Degraded > 0 || st.ComponentSectors == 0 {
+		return 0
+	}
+	var smallest uint64
+	n := 0
+	for _, m := range st.Members {
+		if m.Slot < 0 || !m.Has("in_sync") || m.Has("faulty") {
+			continue
+		}
+		if n == 0 || m.Size < smallest {
+			smallest = m.Size
+		}
+		n++
+	}
+	if n < st.RaidDisks || smallest <= st.ComponentSectors {
+		return 0
+	}
+	return (smallest - st.ComponentSectors) * 512 / (1 << 20) * (1 << 20)
+}
+
+// GrowArray grows an array to its members' size (mdadm --grow --size=max).
+func (p *Plane) GrowArray(ctx context.Context, array string) error {
+	st, err := p.k.ArrayStatus(array)
+	if err != nil {
+		return notFound("array %s: %v", array, err)
+	}
+	if growable(st) == 0 {
+		return fmt.Errorf("%w: array %s has no room to grow into (every member must be in sync and larger than the array uses)", dataplane.ErrUnsupported, array)
+	}
+	return p.k.GrowArray(ctx, array)
+}
+
+// GrowThinPool resizes the volume group's physical volume to its array and grows the thin pool
+// to the share of the larger group a new pool would get (CreatePool): metadata first, as data
+// needs it, then data. Idempotent: with no new room it changes nothing and returns 0.
+func (p *Plane) GrowThinPool(ctx context.Context, uuid string) (uint64, error) {
+	vg, err := p.vgByUUID(ctx, uuid)
+	if err != nil {
+		return 0, err
+	}
+	if err := p.k.ResizePV(ctx, vg.PV); err != nil {
+		return 0, err
+	}
+	if vg, err = p.vgByUUID(ctx, uuid); err != nil {
+		return 0, err
+	}
+	lvs, err := p.k.ListVolumes(ctx, vg.Name)
+	if err != nil {
+		return 0, err
+	}
+	i := slices.IndexFunc(lvs, func(lv kernel.LV) bool { return lv.SegType == "thin-pool" && lv.Name == thinLV })
+	if i < 0 {
+		return 0, notFound("thin pool %s has no %s", vg.Name, thinLV)
+	}
+	pool := lvs[i]
+	ext := max(vg.ExtentSize, 1)
+	share := vg.Size * dataPercent / 100
+	meta := max(pool.MetadataSize, (kernel.MetadataSize(share)+ext-1)/ext*ext)
+	if share <= 2*meta {
+		return 0, nil
+	}
+	data := (share - 2*meta) / ext * ext
+	// What it takes from the free space: the data's growth, and the metadata's twice (LVM grows
+	// its spare copy too). Never more than is free: thick volumes may use part of the rest.
+	addMeta := 2 * (meta - pool.MetadataSize)
+	if data <= pool.Size || addMeta >= vg.Free {
+		return 0, nil
+	}
+	data = min(data, pool.Size+(vg.Free-addMeta)/ext*ext)
+	if data <= pool.Size {
+		return 0, nil
+	}
+	if meta > pool.MetadataSize {
+		if err := p.k.GrowPoolMetadata(ctx, vg.Name, thinLV, meta); err != nil {
+			return 0, err
+		}
+	}
+	if err := p.k.ExtendThinPool(ctx, vg.Name, thinLV, data); err != nil {
+		return 0, err
+	}
+	return data - pool.Size, nil
+}
+
+func (p *Plane) vgByUUID(ctx context.Context, uuid string) (kernel.VG, error) {
+	vgs, err := p.k.ListVGs(ctx)
+	if err != nil {
+		return kernel.VG{}, err
+	}
+	i := slices.IndexFunc(vgs, func(vg kernel.VG) bool { return vg.UUID == uuid })
+	if i < 0 {
+		return kernel.VG{}, notFound("thin pool %s not found", uuid)
+	}
+	return vgs[i], nil
+}
+
 // ClearWriteFailed clears md's write_error and want_replacement flags on a member.
 func (p *Plane) ClearWriteFailed(_ context.Context, member string) error {
 	kname := kernelName(member)

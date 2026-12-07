@@ -217,7 +217,9 @@ hack/build-qcow2.sh \
 
 Create the VM from a copy of the qcow2: UEFI firmware, a Q35 machine type, at least 4 vCPUs and
 4 GiB of memory, the qcow2 as the boot disk, the data disks
-as separate virtio-scsi or NVMe devices, and a separate NIC for the SAN if you have one. On first
+as separate virtio-scsi, virtio-blk or NVMe devices, each with a serial number (QEMU `serial=`,
+libvirt `<serial>`; a disk without a serial number or WWN is listed but can't be used, as nothing
+would identify it after a restart), and a separate NIC for the SAN if you have one. On first
 boot, read the initial admin password as described in the
 [Appliance Quickstart](#appliance-quickstart-veloctl--web-ui). Later OS upgrades come from the
 registry (`veloctl system upgrade`); there is no need to rebuild the qcow2.
@@ -353,6 +355,16 @@ veloctl system scrub --window 22-5 --max-mb-per-sec 100
 veloctl pool scrub <pool-id>                           # current or last scrub and its findings
 veloctl pool scrub <pool-id> --start                   # scrub now, outside the window
 ```
+
+A RAID1 pool grows once each of its disks has been replaced by a larger one (`veloctl pool
+replace`, one disk at a time, waiting for each rebuild): the pool then shows how much room it
+has to grow (`growable_bytes`, from 1 GiB), and `veloctl pool grow <pool-id>` (or Grow on the
+pool's page) makes the RAID use the larger disks and adds the space to the pool, online. Adding
+disks to a pool isn't possible yet.
+
+A disk that failed a write but stayed in its RAID is flagged for replacement
+(`needs_replacement`) until it is replaced; `veloctl pool clear-replacement <pool-id> <disk-id>`
+(Keep disk on the pool's page) clears the flag if you keep it.
 
 ### 4. Provision Volumes, Snapshots & Manual SAN Exports
 

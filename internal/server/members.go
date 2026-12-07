@@ -317,6 +317,71 @@ func (s *Server) handleStartPoolDegraded(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, map[string]any{"pool": pool})
 }
 
+// handleGrowPool grows a RAID1 pool into the room its disks gained once each was replaced by a
+// larger one (TODO.md L-7): the array to its members' size, then the volume group and the thin
+// pool. A retry after a failure in between finishes the thin pool:
+//
+//	POST /api/v1/pools/{id}/grow
+func (s *Server) handleGrowPool(w http.ResponseWriter, r *http.Request) {
+	if err := s.requireDataPlane(); err != nil {
+		writeError(w, err)
+		return
+	}
+	ctx := r.Context()
+	pool, err := s.store.GetPool(r.PathValue("id"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if pool.RaidLevel != store.RaidLevel1 {
+		writeError(w, fmt.Errorf("%w: only RAID1 pools can grow so far (pool %s is %s)", store.ErrInvalidArgument, pool.ID, pool.RaidLevel))
+		return
+	}
+	if pool.ThinPoolUUID == "" {
+		writeError(w, fmt.Errorf("%w: pool %s has no thin pool yet", store.ErrInvalidArgument, pool.ID))
+		return
+	}
+	rb, _, err := s.poolRaid(ctx, pool)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	switch {
+	case !strings.EqualFold(rb.State, "online"):
+		writeError(w, fmt.Errorf("%w: RAID %s is %s", store.ErrInvalidArgument, rb.Name, rb.State))
+		return
+	case rb.Rebuild != nil:
+		writeError(w, fmt.Errorf("%w: RAID %s is rebuilding %s (%d%%); grow it when that is done", store.ErrInUse, rb.Name, rb.Rebuild.Target, rb.Rebuild.Percent))
+		return
+	case rb.Scrub != nil && rb.Scrub.State == dataplane.ScrubRunning:
+		writeError(w, fmt.Errorf("%w: RAID %s is being scrubbed; stop the scrub or wait for it", store.ErrInUse, rb.Name))
+		return
+	}
+	grewArray := rb.GrowableBytes
+	if grewArray > 0 {
+		if err := s.dp.GrowArray(ctx, rb.Name); err != nil {
+			writeError(w, fmt.Errorf("grow RAID %s: %w", rb.Name, err))
+			return
+		}
+		s.logger.Warn("pool RAID grown by operator", "pool", pool.ID, "raid", rb.Name, "bytes", grewArray)
+	}
+	added, err := s.dp.GrowThinPool(ctx, pool.ThinPoolUUID)
+	if err != nil {
+		writeError(w, fmt.Errorf("grow the thin pool of pool %s (the RAID has grown; retry to finish): %w", pool.ID, err))
+		return
+	}
+	if grewArray == 0 && added == 0 {
+		writeError(w, fmt.Errorf("%w: pool %s has no room to grow into: replace each of its disks with a larger one first", store.ErrInvalidArgument, pool.ID))
+		return
+	}
+	s.logger.Warn("pool grown by operator", "pool", pool.ID, "thin_pool_added_bytes", added)
+	s.reconcileNow(ctx)
+	if p, err := s.store.GetPool(pool.ID); err == nil {
+		pool = p
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"pool": pool, "added_bytes": added})
+}
+
 // handleClearReplacement clears a member's failed-write flag (needs_replacement) for an admin
 // who keeps the disk; a later failed write sets it again:
 //

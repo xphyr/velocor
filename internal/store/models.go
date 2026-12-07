@@ -24,6 +24,9 @@ const (
 	HealthStatusUnavailable HealthStatus = "UNAVAILABLE"
 )
 
+// GrowMinBytes is the least growth Pool.GrowableBytes reports.
+const GrowMinBytes = 1 << 30
+
 // MemberState is the state of one RAID slot of a pool.
 type MemberState string
 
@@ -502,6 +505,10 @@ type Pool struct {
 	UnreadableBytes uint64 `json:"unreadable_bytes,omitempty"`
 	// LostData is what the unreadable part held, where the data plane worked it out.
 	LostData []LostExtent `json:"lost_data,omitempty"`
+	// GrowableBytes is how much larger the pool's array can be made (POST .../grow): its disks
+	// were all replaced by larger ones. Only from GrowMinBytes, so that a replacement a little
+	// larger than its disk doesn't offer a growth of a few MiB.
+	GrowableBytes uint64 `json:"growable_bytes,omitempty"`
 
 	// On-pool metadata copy (P0-3): the velocor-meta volume and the last manifest written to it.
 	// ThinMetadataBytes and ThinMetadataUsedBytes are the thin pool's own metadata (kernel data

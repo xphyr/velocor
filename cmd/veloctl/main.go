@@ -709,7 +709,11 @@ func runDisk(cfg *cliConfig, args []string) error {
 		}
 		tw := newTabWriter()
 		fmt.Fprintln(tw, "ID\tNAME\tTYPE\tPCI/DEV\tSIZE(GiB)\tDRIVER\tBOOT\tCLAIMED\tPOOL\tWRITE CACHE\tDURABILITY")
+		var unusable []string
 		for _, d := range sliceOfMaps(resp["disks"]) {
+			if why := strOrEmpty(d["unsupported"]); why != "" && d["claimed"] != true {
+				unusable = append(unusable, fmt.Sprintf("  %v: %s", d["id"], why))
+			}
 			loc := fmt.Sprintf("%v", d["pci_address"])
 			if loc == "" || loc == "<nil>" {
 				loc = fmt.Sprintf("%v", d["device_path"])
@@ -733,7 +737,13 @@ func runDisk(cfg *cliConfig, args []string) error {
 				d["id"], d["name"], d["type"], loc, szGiB, d["driver_state"],
 				d["is_boot_device"], d["claimed"], strOrEmpty(d["pool_id"]), cache, durability)
 		}
-		return tw.Flush()
+		if err := tw.Flush(); err != nil {
+			return err
+		}
+		if len(unusable) > 0 {
+			fmt.Printf("\nCan't be used:\n%s\n", strings.Join(unusable, "\n"))
+		}
+		return nil
 
 	case "scan":
 		resp, err := cfg.request("POST", "/api/v1/disks:scan", map[string]any{})
@@ -808,7 +818,7 @@ func runDisk(cfg *cliConfig, args []string) error {
 
 func runPool(cfg *cliConfig, args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("subcommand required: list | get | create | set-space | replace | start-degraded | clear-replacement | release-disk | scrub | importable | import | delete")
+		return fmt.Errorf("subcommand required: list | get | create | set-space | replace | start-degraded | grow | clear-replacement | release-disk | scrub | importable | import | delete")
 	}
 	switch args[0] {
 	case "importable", "import":
@@ -878,6 +888,9 @@ func runPool(cfg *cliConfig, args []string) error {
 			humanBytes(uint64FromAny(p["committed_bytes"])), humanBytes(uint64FromAny(p["available_bytes"])))
 		fmt.Printf("Policy:  overcommit up to %vx, reserve %v%%, warning at %v%%, critical at %v%% (unset = default)\n",
 			orDefault(sp["max_overcommit"], 1.0), orDefault(sp["reserve_percent"], 5.0), orDefault(sp["warning_percent"], 80.0), orDefault(sp["critical_percent"], 90.0))
+		if n := uint64FromAny(p["growable_bytes"]); n > 0 {
+			fmt.Printf("Growth:  every disk has %s more room: `veloctl pool grow %v`\n", humanBytes(n), p["id"])
+		}
 		if n := uint64FromAny(p["unreadable_bytes"]); n > 0 {
 			fmt.Printf("Lost:    %s can't be read from any disk (bad blocks on every copy)\n", humanBytes(n))
 			for _, l := range sliceOfMaps(p["lost_data"]) {
@@ -998,6 +1011,19 @@ func runPool(cfg *cliConfig, args []string) error {
 	case "scrub":
 		return runPoolScrub(cfg, args[1:])
 
+	case "grow":
+		if len(args) < 2 {
+			return fmt.Errorf("usage: veloctl pool grow <pool-id>")
+		}
+		resp, err := cfg.request("POST", "/api/v1/pools/"+args[1]+"/grow", nil)
+		if err != nil {
+			return err
+		}
+		if cfg.jsonOutput {
+			return printJSON(resp)
+		}
+		fmt.Printf("Grew pool %s: %s more space\n", args[1], humanBytes(uint64FromAny(resp["added_bytes"])))
+		return nil
 	case "clear-replacement":
 		if len(args) < 3 {
 			return fmt.Errorf("usage: veloctl pool clear-replacement <pool-id> <disk-id>")
