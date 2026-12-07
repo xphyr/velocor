@@ -66,12 +66,15 @@ power cut.
   - only the applications' own timeouts can fail it.
 - **NVMe/TCP hosts connected by hand:** `nvme connect` gives up after its default
   `ctrl_loss_tmo` of 600 s, then fails I/O. Use `--ctrl-loss-tmo=-1` to wait like the CSI driver.
-- **iSCSI hosts, by the CSI driver or by hand:**
-  - open-iscsi waits `replacement_timeout` (120 s by default), then fails I/O to the file system
-    or application;
-  - an appliance that takes longer than that to come back, as bare metal can, fails their I/O;
-  - raise `node.session.timeo.replacement_timeout` on the hosts if that matters. Having the CSI
-    node do it is TODO P2-10.
+- **iSCSI hosts connected by the CSI driver:** the driver sets each session's
+  `replacement_timeout` to -1, so I/O waits until the session is back, as with NVMe/TCP. With
+  dm-multipath, multipathd lowers it to its `fast_io_fail_tmo` (5 s) on the paths it manages,
+  and the multipath map queues instead (`no_path_retry queue`, see the README). Volumes attached
+  by a driver older than this keep 120 s until their next attach.
+- **iSCSI hosts connected by hand:** open-iscsi waits `replacement_timeout` (120 s by default),
+  then fails I/O to the file system or application. An appliance that takes longer than that to
+  come back, as bare metal can, fails their I/O: set `node.session.timeo.replacement_timeout`
+  to -1 (wait) on the hosts if that matters.
 - **Kubernetes:**
   - pods using the volumes stall as described above;
   - the CSI controller's calls (create, delete, snapshot, expand) fail and are retried by

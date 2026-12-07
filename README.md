@@ -58,8 +58,9 @@ The data plane is the kernel of a thin, immutable `fedora-bootc:45` host OS; the
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for a detailed breakdown of the storage hierarchy and control/data plane separation.
 
 **Scope: one appliance.** Velocor has no high availability. Each pool lives on one appliance's disks, protected by RAID, and nothing replicates it to another appliance. While the appliance reboots, for example for an OS upgrade, its volumes are unavailable:
-- NVMe/TCP hosts connected by the CSI driver wait and resume;
-- iSCSI hosts fail I/O after open-iscsi's `replacement_timeout` (120 s by default).
+- hosts connected by the CSI driver, NVMe/TCP and iSCSI, wait and resume;
+- iSCSI hosts connected by hand fail I/O after open-iscsi's `replacement_timeout` (120 s by
+  default), and NVMe/TCP hosts connected by hand after `ctrl_loss_tmo` (600 s).
 
 See [Scope: one appliance](docs/ARCHITECTURE.md#scope-one-appliance).
 
@@ -393,6 +394,12 @@ veloctl volume usage <volume-id>
 
 Exports with no initiator groups are refused unless `--allow-any-host` is given explicitly, which lets anyone who can reach the portal connect.
 
+Taking a portal away from an export (`PATCH /api/v1/exports/{id}` with fewer `portal_ids`) also
+ends the connections that came in through it. NVMe/TCP ends the hosts' controllers on that
+portal. iSCSI ends every session of the export, as LIO doesn't say which session came in through
+which portal; hosts log in again through the portals left within seconds. A host that reached
+the export only through the portal taken away loses it.
+
 #### Host authentication (optional)
 
 By default an initiator group lets its hosts in by name: their NVMe host NQN or iSCSI initiator
@@ -701,9 +708,11 @@ Each volume is exported on every listed portal, in the listed order:
   the others are a fallback for the next attach.
 
 A portal that is down when a volume is attached is skipped, and the volume is attached on the
-paths it has (with iSCSI multipath, after waiting up to 30 s for the others). With either
-protocol, the missing path isn't added when the portal comes back, only at the volume's next
-attach.
+paths it has (with iSCSI multipath, after waiting up to 30 s for the others). The node plugin
+looks at its volumes every minute and connects a missing path once its portal answers again.
+With iSCSI that needs multipathd: a volume whose StorageClass lists several portals is put on a
+multipath map even when only one path answered, so the others can join it. Without multipath
+(no multipathd, or native NVMe multipath off) a volume has one path and nothing is added.
 
 **dm-multipath for iSCSI.** Turn multipathd on on the nodes: on Fedora and RHEL,
 `mpathconf --enable --with_multipathd y`; on OpenShift, a MachineConfig that writes
@@ -723,7 +732,8 @@ devices {
 
 Without this, multipath's built-in setting for LIO targets fails I/O after about a minute with
 no path: in the lab, a 90-second outage left the filesystem read-only. A single iSCSI session
-waits two minutes instead. With the setting, I/O waits for as long as the outage lasts (tested
+(no multipath) waits for as long as the outage lasts: the CSI driver sets its
+`replacement_timeout` to -1. With the setting, I/O waits for as long as the outage lasts (tested
 up to 3 minutes), as with NVMe/TCP. It applies to every LIO-based target the node uses. When one
 path dies, I/O stalls for about 15 s before multipath sends it down another path (NVMe/TCP:
 about 8 s).

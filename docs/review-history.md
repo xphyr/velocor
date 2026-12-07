@@ -117,6 +117,15 @@ How things are tested: [testing.md](testing.md).
   for LIO block LUNs and put the second path on standby: multipath.conf sets it. On snoarm
   (single-node OpenShift 5.0, arm64): a volume in use during the MachineConfig reboot came back
   with both paths in one active group, and the same path cut gave a 16 s stall and no errors.
+- **P1-13 (paths). A path down at attach stayed out until the next attach.** The node plugin now
+  looks at its staged volumes every minute (their stage metadata under the kubelet's directory)
+  and connects the portals a volume has no path through, under the volume's lock, after a 3 s
+  probe: iSCSI volumes on a multipath map, NVMe/TCP with native multipath. An iSCSI volume with
+  several portals goes on a multipath map even when one path answered (`multipath <disk>`;
+  multipathd's `find_multipaths` leaves a lone disk alone, and a disk in use can't be put under
+  a map later). Lab (dev-8b28391): staged with link B down (iSCSI on a one-path map, NVMe/TCP on
+  one controller), both paths added 35 s after link B came back, then link A cut under writes:
+  iSCSI 15 s and NVMe/TCP 9 s stall, no errors. 8b28391.
 - **P1-14. A pool whose disks came back under new IDs stayed UNAVAILABLE.** The reconciler and
   pool import match members by the RAID superblocks on the disks (only when certain; a stripe is
   never guessed) and relink them, keeping their bdev UUIDs. Lab: three pools came back on their
@@ -197,7 +206,20 @@ How things are tested: [testing.md](testing.md).
   `TestScrubManualInterruptionsAndStop` ticks before the reconciler runs.
 - **Data-plane restarts failed I/O on hosts** (2026-11-16): 64 KiB clusters meant 16 minutes of
   lvstore recovery. Default cluster size 1 MiB; CSI connects with `--ctrl-loss-tmo=-1`. 194b99c.
-  Open: iSCSI `replacement_timeout`, a "recovering" state (TODO.md P2-10).
+  Open: iSCSI `replacement_timeout` (done, below), a "recovering" state (TODO.md P2-10).
+- **P2-10 (iSCSI). iSCSI hosts failed I/O after 120 s without a session** where NVMe/TCP hosts
+  wait. The CSI node sets `replacement_timeout` -1 (queue until the session is back) in the node
+  record before logging in; multipathd still lowers it to 5 s on the paths it manages, where the
+  map queues. Lab: a single session (no multipathd) through a 150 s outage under writes stalled
+  162 s, no errors. 8b28391.
+- **E-1. Taking a portal away from an export kept its sessions** (seen on NVW 2026-12-07). LIO
+  stops new logins on a removed network portal but keeps the sessions, and configfs doesn't
+  say which session came through which portal: the target's portal group is now disabled and
+  enabled again when a portal is removed, which ends all its sessions; hosts log in again
+  through the portals left. nvmet already ends the controllers on a port it's unlinked from.
+  Kernel test `TestRemovedPortalEndsSessions` (fails without the fix). Lab: portal B taken away
+  from an iSCSI and an NVMe/TCP export under writes: both paths through B ended, no stall over
+  1 s, no errors; put back, both paths returned by themselves. e374355.
 - **Slow operations were aborted halfway and left orphans.** Long SPDK calls get a 30 min
   timeout, API changes are detached from the client connection, pool rollback deletes the
   lvstore first. 033321d (2026-11-16).
