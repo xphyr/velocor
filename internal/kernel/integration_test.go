@@ -297,6 +297,11 @@ func (e *env) nvmeConnect(nqn, host string, extra ...string) (string, error) {
 
 // iscsiLogin logs in to an export as initiator and returns the LUN's device.
 func (e *env) iscsiLogin(iqn, initiator string, settings ...[2]string) (string, error) {
+	return e.iscsiLoginAt(iscsiPt, iqn, initiator, settings...)
+}
+
+// iscsiLoginAt logs in to an export through portal (a session of its own).
+func (e *env) iscsiLoginAt(iscsiPt, iqn, initiator string, settings ...[2]string) (string, error) {
 	e.run("systemctl", "start", "iscsid")
 	iface := fmt.Sprintf("%s-%d", e.id, rand.IntN(1000))
 	e.run("iscsiadm", "-m", "iface", "-I", iface, "-o", "new")
@@ -382,6 +387,119 @@ func TestExportsNVMeAndISCSI(t *testing.T) {
 	fill(t, idev, 8*mib, 2)
 	verify(t, dev, 8*mib, 2)
 	verify(t, ndev, 8*mib, 2)
+}
+
+// iscsiSessionStates returns the state of each of this host's sessions with target iqn, by the
+// portal address it connected to.
+func iscsiSessionStates(iqn string) map[string]string {
+	out := map[string]string{}
+	sessions, _ := filepath.Glob("/sys/class/iscsi_session/session*")
+	for _, s := range sessions {
+		if readAttr(filepath.Join(s, "targetname")) != iqn {
+			continue
+		}
+		conns, _ := filepath.Glob(filepath.Join(s, "device", "connection*", "iscsi_connection", "connection*"))
+		for _, c := range conns {
+			out[readAttr(filepath.Join(c, "persistent_address"))] = readAttr(filepath.Join(s, "state"))
+		}
+	}
+	return out
+}
+
+// nvmeCtrlStates returns the state of each of this host's controllers of subsystem nqn, by the
+// address it connected to.
+func nvmeCtrlStates(nqn string) map[string]string {
+	out := map[string]string{}
+	ctrls, _ := filepath.Glob("/sys/class/nvme/nvme*")
+	for _, c := range ctrls {
+		if readAttr(filepath.Join(c, "subsysnqn")) != nqn {
+			continue
+		}
+		addr, _, _ := strings.Cut(strings.TrimPrefix(readAttr(filepath.Join(c, "address")), "traddr="), ",")
+		out[addr] = readAttr(filepath.Join(c, "state"))
+	}
+	return out
+}
+
+// Taking a portal away from an export ends the sessions that came in through it (E-1): LIO's
+// sessions all end and come back through the portal left; nvmet ends the controllers on the
+// port taken away. The data path carries on through the other.
+func TestRemovedPortalEndsSessions(t *testing.T) {
+	e := newEnv(t)
+	pl := e.newPool(e.loop(1<<30), e.loop(1<<30))
+	const size = 16 * mib
+	dev := pl.volume("v1", size)
+	fill(t, dev, size, 5)
+	const ptA, ptB = "127.0.0.1:3260", "127.0.0.2:3260"
+
+	iqn := "iqn.2026-11.io.velocor.test:" + e.id
+	ini := "iqn.2026-11.io.velocor.test:init1"
+	iexp := ISCSIExport{IQN: iqn, Backstore: e.id, Serial: e.id, Device: dev, Portals: []string{ptA, ptB}, Initiators: []string{ini}}
+	if err := e.p.EnsureISCSIExport(iexp); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = e.p.RemoveISCSIExport(iqn, e.id) })
+	devA, err := e.iscsiLoginAt(ptA, iqn, ini)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.iscsiLoginAt(ptB, iqn, ini); err != nil {
+		t.Fatal(err)
+	}
+	if st := iscsiSessionStates(iqn); st["127.0.0.1"] != "LOGGED_IN" || st["127.0.0.2"] != "LOGGED_IN" {
+		t.Fatalf("sessions %v, want one logged in through each portal", st)
+	}
+	iexp.Portals = []string{ptA}
+	if err := e.p.EnsureISCSIExport(iexp); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the session through the portal taken away to end", 30*time.Second, func() bool {
+		st := iscsiSessionStates(iqn)
+		return st["127.0.0.2"] != "LOGGED_IN" && st["127.0.0.1"] == "LOGGED_IN"
+	})
+	if readAttr(e.p.lio("iscsi", iqn, "tpgt_1", "enable")) != "1" {
+		t.Fatal("the target was left disabled")
+	}
+	verify(t, devA, size, 5)
+	if err := e.p.EnsureISCSIExport(iexp); err != nil { // nothing taken away: sessions stay
+		t.Fatal(err)
+	}
+	time.Sleep(2 * time.Second)
+	if st := iscsiSessionStates(iqn); st["127.0.0.1"] != "LOGGED_IN" {
+		t.Fatalf("an unchanged export ended a session: %v", st)
+	}
+
+	nqn := "nqn.2026-11.io.velocor.test:" + e.id
+	for id, addr := range map[int]string{9: "127.0.0.1", 10: "127.0.0.2"} {
+		if err := e.p.EnsureNVMePort(NVMePort{ID: id, Address: addr, Port: nvmePort}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = e.p.RemoveNVMePort(id) })
+	}
+	exp := NVMeExport{NQN: nqn, Serial: e.id, Device: dev, Hosts: []string{hostNQN}, Ports: []int{9, 10}}
+	if err := e.p.EnsureNVMeExport(exp); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = e.p.Run.Run(e.ctx, "nvme", "disconnect", "-n", nqn)
+		_ = e.p.RemoveNVMeExport(nqn)
+	})
+	hostID := "8b0b9c58-7d2a-4f3e-9c1d-" + fmt.Sprintf("%012d", rand.IntN(1e12))
+	for _, addr := range []string{"127.0.0.1", "127.0.0.2"} {
+		e.run("nvme", "connect", "-t", "tcp", "-a", addr, "-s", strconv.Itoa(nvmePort), "-n", nqn, "--hostnqn", hostNQN, "--hostid", hostID)
+	}
+	waitFor(t, "both NVMe controllers", 15*time.Second, func() bool {
+		st := nvmeCtrlStates(nqn)
+		return st["127.0.0.1"] == "live" && st["127.0.0.2"] == "live"
+	})
+	exp.Ports = []int{9}
+	if err := e.p.EnsureNVMeExport(exp); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the controller on the port taken away to end", 30*time.Second, func() bool {
+		st := nvmeCtrlStates(nqn)
+		return st["127.0.0.2"] != "live" && st["127.0.0.1"] == "live"
+	})
 }
 
 // Authentication is per initiator and optional: a host with keys must pass DH-HMAC-CHAP
