@@ -212,6 +212,14 @@ How things are tested: [testing.md](testing.md).
   record before logging in; multipathd still lowers it to 5 s on the paths it manages, where the
   map queues. Lab: a single session (no multipathd) through a 150 s outage under writes stalled
   162 s, no errors. 8b28391.
+- **iSCSI node records of other hosts' volumes piled up on the nodes** (found 2026-12-07). A
+  SendTargets discovery lists every target the portal offers and makes a node record of each;
+  the node never logged in to them, so nothing deleted them (NVW's nodes held 17-28 such targets,
+  snoarm 51). A discovery now deletes the records it made for other targets (not ones there
+  before, under the node's discovery lock), and the node plugin deletes Velocor CSI records
+  without a session when it starts. On both clusters: the startup removed all of them, other
+  drivers' records stayed; with both clusters' volumes staged at once each node held only its
+  own target's record, and none after the unstage. 6e0c4d3.
 - **E-1. Taking a portal away from an export kept its sessions** (seen on NVW 2026-12-07). LIO
   stops new logins on a removed network portal but keeps the sessions, and configfs doesn't
   say which session came through which portal: the target's portal group is now disabled and
