@@ -39,11 +39,13 @@ doesn't block the rest.
 - [ ] **L-7 (rest). Pools can't take more disks.** A RAID1 grows onto larger replacement disks
   (L-7 (b), done); adding disks isn't possible: a second array as another PV of the group, or a
   reshape (RAID1 to RAID10).
-- [ ] **P1-13 (rest). Multipath on the clusters.** iSCSI uses dm-multipath when the node runs
-  multipathd (lab-tested, both protocols): test on NVW and snoarm once multipathd is on there
-  (MachineConfigs in deploy/openshift/multipath).
-  A path that was down when a volume was attached isn't added when it comes back (both
-  protocols), only at the next attach.
+- [ ] **P1-13 (rest). Multipath.** iSCSI uses dm-multipath when the node runs multipathd (lab
+  and NVW tested; MachineConfigs in deploy/openshift/multipath): test on snoarm (arm64). A path
+  that was down when a volume was attached isn't added when it comes back (both protocols), only
+  at the next attach.
+- [ ] **E-1. Removing a portal from an export keeps its sessions.** PATCH portal_ids stops new
+  logins on the portal, but hosts already logged in through it stay connected (seen on NVW
+  2026-12-07): close them, or say that they stay.
 - [ ] **P1-14 (rest). NVMe drives moved to another PCIe slot** aren't relinked (their ID is the PCI
   address); relinking should also raise an event, not just a log line.
 - [ ] **P2-10 (rest). Recovery after an unclean stop** on the kernel stack: measure (md resyncs dirty

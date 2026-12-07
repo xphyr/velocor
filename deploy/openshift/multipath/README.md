@@ -30,8 +30,8 @@ Apply the one for every pool whose nodes run pods with Velocor iSCSI volumes. Cu
   conflict.
 - **Other storage on the nodes.** `find_multipaths on` leaves disks that have only one path alone,
   so local disks and single-session iSCSI volumes of other drivers are untouched. The `LIO-ORG`
-  device section also applies to other LIO-based iSCSI targets the nodes use: with every path
-  down, their I/O waits instead of failing after about a minute.
+  device section also applies to other LIO-based iSCSI targets the nodes use: their paths are
+  grouped by ALUA priority, and with every path down their I/O waits instead of failing.
 
 ## Apply and check
 
