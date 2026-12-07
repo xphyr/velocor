@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -402,7 +403,7 @@ func iscsiDiscover(ctx context.Context, portal, iqn, iface string, auth chap.Cre
 		return fmt.Errorf("iSCSI portal %s doesn't answer: %w", portal, err)
 	}
 	defer lockISCSIPortal(portal)()
-	if err := iscsiSendTargets(ctx, portal, iface); err != nil {
+	if err := iscsiSendTargets(ctx, portal, iface, iqn); err != nil {
 		return err
 	}
 	for _, kv := range [][2]string{
@@ -423,14 +424,29 @@ func iscsiDiscover(ctx context.Context, portal, iqn, iface string, auth chap.Cre
 	return iscsiSetAuth(ctx, portal, iqn, iface, auth)
 }
 
-// iscsiSendTargets runs a SendTargets discovery of portal, one at a time on the node and
-// bounded in time (see iscsiDiscoveryMu).
-func iscsiSendTargets(ctx context.Context, portal, iface string) error {
+// iscsiSendTargets runs a SendTargets discovery of portal for target iqn, one at a time on the
+// node and bounded in time (see iscsiDiscoveryMu).
+//
+// The portal lists every target it offers, other hosts' volumes too, and the discovery makes a
+// node record of each: never logged in to, so never deleted at a logout, they piled up on every
+// node (dozens per node on the clusters). So the records it made for other targets are deleted
+// again. Only those: a record that was there before may be another volume's, between its own
+// discovery and its login. Every discovery holds iscsiDiscoveryMu, so none runs in between.
+func iscsiSendTargets(ctx context.Context, portal, iface, iqn string) error {
 	iscsiDiscoveryMu.Lock()
 	defer iscsiDiscoveryMu.Unlock()
+	before, berr := iscsiNodeRecords(ctx)
 	dctx, cancel := context.WithTimeout(ctx, iscsiDiscoveryTimeout)
 	defer cancel()
 	out, err := iscsiadm(dctx, "-m", "discovery", "-t", "sendtargets", "-p", portal, "-I", iface, "-o", "new").CombinedOutput()
+	if berr == nil {
+		after, _ := iscsiNodeRecords(ctx)
+		for _, r := range after {
+			if r.target != iqn && !slices.Contains(before, r) {
+				iscsiDeleteRecord(ctx, r)
+			}
+		}
+	}
 	if err != nil && dctx.Err() == context.DeadlineExceeded && ctx.Err() == nil {
 		return fmt.Errorf("iscsiadm discovery %s: no answer within %v (%s)", portal, iscsiDiscoveryTimeout, strings.TrimSpace(string(out)))
 	}
@@ -438,6 +454,76 @@ func iscsiSendTargets(ctx context.Context, portal, iface string) error {
 		return fmt.Errorf("iscsiadm discovery %s: %w (%s)", portal, err, strings.TrimSpace(string(out)))
 	}
 	return nil
+}
+
+// iscsiRecord is a node record: a target at a portal (address:port), for every iface.
+type iscsiRecord struct{ portal, target string }
+
+// iscsiNodeRecords lists the node's records ("address:port,tpgt target" per line).
+func iscsiNodeRecords(ctx context.Context) ([]iscsiRecord, error) {
+	out, err := iscsiadm(ctx, "-m", "node").CombinedOutput()
+	if exitCode(err) == 21 { // no records
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("iscsiadm -m node: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+	var recs []iscsiRecord
+	for _, line := range strings.Split(string(out), "\n") {
+		f := strings.Fields(line)
+		if len(f) != 2 {
+			continue
+		}
+		portal := f[0]
+		if i := strings.LastIndex(portal, ","); i > 0 {
+			portal = portal[:i]
+		}
+		if r := (iscsiRecord{portal, f[1]}); !slices.Contains(recs, r) {
+			recs = append(recs, r)
+		}
+	}
+	return recs, nil
+}
+
+func iscsiDeleteRecord(ctx context.Context, r iscsiRecord) {
+	if out, err := iscsiadm(ctx, "-m", "node", "-T", r.target, "-p", r.portal, "-o", "delete").CombinedOutput(); err != nil {
+		log.Printf("iscsiadm delete the record of %s at %s: %v (%s)", r.target, r.portal, err, strings.TrimSpace(string(out)))
+	}
+}
+
+// csiTargetPrefix starts the names of the targets the appliance makes for CSI volumes
+// (internal/server: "iqn.2026-11.io.velocor:" + the export's name, csi-<volume ID>-...).
+const csiTargetPrefix = "iqn.2026-11.io.velocor:csi-"
+
+// PruneISCSIRecords deletes the node records of Velocor CSI targets the node has no session
+// with: the ones discoveries left before they cleaned up after themselves. Run when the node
+// plugin starts, before it serves: no stage is between its discovery and its login then, and a
+// later stage discovers again.
+func (m *LinuxMounter) PruneISCSIRecords(ctx context.Context) {
+	sessions, err := listISCSISessions(ctx)
+	if err != nil {
+		log.Printf("iSCSI node records not pruned: %v", err)
+		return
+	}
+	recs, err := iscsiNodeRecords(ctx)
+	if err != nil {
+		if !errors.Is(err, exec.ErrNotFound) && exitCode(err) != 127 { // no iscsiadm: an NVMe-only node
+			log.Printf("iSCSI node records not pruned: %v", err)
+		}
+		return
+	}
+	n := 0
+	for _, r := range recs {
+		if !strings.HasPrefix(r.target, csiTargetPrefix) ||
+			slices.ContainsFunc(sessions, func(s iscsiSession) bool { return s.Target == r.target }) {
+			continue
+		}
+		iscsiDeleteRecord(ctx, r)
+		n++
+	}
+	if n > 0 {
+		log.Printf("deleted %d iSCSI node records of Velocor targets this node has no session with", n)
+	}
 }
 
 // iscsiSetAuth writes the node record's CHAP settings (under the portal's lock, like every

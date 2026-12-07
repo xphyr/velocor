@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	"google.golang.org/grpc"
@@ -142,6 +143,12 @@ func (d *Driver) Run() error {
 	}
 	d.lis = lis
 	if d.node != nil {
+		// Before serving: no stage is in progress (LinuxMounter.PruneISCSIRecords).
+		if p, ok := d.node.mounter.(interface{ PruneISCSIRecords(context.Context) }); ok {
+			pctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			p.PruneISCSIRecords(pctx)
+			cancel()
+		}
 		ctx, cancel := context.WithCancel(context.Background())
 		d.stop = cancel
 		go d.node.RunPathRepair(ctx)

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -34,11 +35,16 @@ func newMPLab(t *testing.T) *mpLab {
 	l.m = &LinuxMounter{SysRoot: filepath.Join(l.root, "sys"), DevRoot: filepath.Join(l.root, "dev")}
 	scripts := map[string]string{
 		// Logins make the portal's by-path link to its disk (file disk-<portal>); a portal with a
-		// file down-<portal> refuses, one with slow-<portal> takes 5 s.
+		// file down-<portal> refuses, one with slow-<portal> takes 5 s. Node records are lines
+		// "<portal>,1 <target>" in file records: a discovery adds one for each target in
+		// offers-<portal>.
 		"iscsiadm": `#!/bin/bash
 d="$(dirname "$0")"; echo "iscsiadm $*" >> "$d/calls"
 case "$*" in
-  "-m discovery "*) [ -f "$d/hang-$6" ] && sleep 5 ;;
+  "-m discovery "*) [ -f "$d/hang-$6" ] && sleep 5
+    [ -f "$d/offers-$6" ] && while read -r t; do grep -qxF "$6,1 $t" "$d/records" 2>/dev/null || echo "$6,1 $t" >> "$d/records"; done < "$d/offers-$6" ;;
+  "-m node") [ -s "$d/records" ] || { echo "iscsiadm: No records found"; exit 21; }; cat "$d/records" ;;
+  "-m node -T "*" -p "*" -o delete") grep -vxF "$6,1 $4" "$d/records" > "$d/r.new"; mv "$d/r.new" "$d/records" ;;
   "-m session") [ -s "$d/sessions" ] || { echo "iscsiadm: No active sessions."; exit 21; }; cat "$d/sessions" ;;
   "-m session -r "*" -u") grep -v "^tcp: \[$4\] " "$d/sessions" > "$d/s.new"; mv "$d/s.new" "$d/sessions" ;;
   "-m node -T "*" -p "*" --login")
@@ -443,5 +449,51 @@ func TestNVMeRepairPaths(t *testing.T) {
 	l.file("sys/module/nvme_core/parameters/multipath", "N\n")
 	if added, err := l.m.RepairPaths(context.Background(), pc, "/dev/nvme0n1", HostIdentity{}); err != nil || len(added) != 0 || l.calls("nvme connect") != 1 {
 		t.Fatalf("without native multipath: added %v, err %v", added, err)
+	}
+}
+
+func (l *mpLab) records() []string {
+	l.t.Helper()
+	b, _ := os.ReadFile(filepath.Join(l.dir, "records"))
+	return strings.Fields(strings.ReplaceAll(string(b), ",1 ", ",1|"))
+}
+
+// A discovery lists every target the portal offers, other hosts' volumes too: the records it
+// made for other targets are deleted again; the volume's own, and any that were there before
+// (another volume's, between its discovery and its login), stay.
+func TestDiscoveryKeepsOnlyItsRecords(t *testing.T) {
+	l := newMPLab(t)
+	l.disk("sdb", portalA, "2")
+	other, before := "iqn.2026-11.io.velocor:csi-vol-bbb-0123456789ab", "iqn.2026-11.io.velocor:csi-vol-ccc-0123456789ab"
+	l.file("offers-"+portalA, mpIQN+"\n"+other+"\n"+before+"\n")
+	l.file("records", portalA+",1 "+before+"\n")
+	dev, err := l.m.ConnectTarget(context.Background(), map[string]string{"protocol": "ISCSI", "target_iqn": mpIQN,
+		"portals": portalA}, HostIdentity{})
+	if err != nil || dev != filepath.Join(l.root, "dev/sdb") {
+		t.Fatalf("staged %q: %v", dev, err)
+	}
+	got := l.records()
+	slices.Sort(got)
+	if want := []string{portalA + ",1|" + mpIQN, portalA + ",1|" + before}; !slices.Equal(got, want) {
+		t.Fatalf("records %q, want %q", got, want)
+	}
+}
+
+// When the node plugin starts, records of Velocor CSI targets without a session go; those with
+// one, and other targets' records, stay.
+func TestPruneISCSIRecords(t *testing.T) {
+	l := newMPLab(t)
+	used, stale := "iqn.2026-11.io.velocor:csi-vol-aaa-0123456789ab", "iqn.2026-11.io.velocor:csi-vol-bbb-0123456789ab"
+	foreign := "iqn.2000-01.com.synology:syno2500.pvc-1"
+	l.file("records", portalA+",1 "+used+"\n"+portalB+",1 "+used+"\n"+portalA+",1 "+stale+"\n"+portalB+",1 "+stale+"\n"+
+		"203.0.113.5:3260,1 "+foreign+"\n")
+	l.file("sessions", "tcp: [4] "+portalA+",1 "+used+" (non-flash)\n")
+	l.m.PruneISCSIRecords(context.Background())
+	got := l.records()
+	slices.Sort(got)
+	want := []string{"203.0.113.5:3260,1|" + foreign, portalA + ",1|" + used, portalB + ",1|" + used}
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("records %q, want %q", got, want)
 	}
 }
