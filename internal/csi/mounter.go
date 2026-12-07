@@ -57,6 +57,7 @@ type Mounter interface {
 // LinuxMounter implements Mounter using nvme-cli, iscsiadm, mount/umount, mkfs, and unix syscalls.
 type LinuxMounter struct {
 	SysRoot string // defaults to /sys
+	DevRoot string // defaults to /dev
 	// Auth: the credentials to log in with (credentials.go); none unless CHAP is enabled.
 	Auth chap.Credentials
 	// HostIQN: the host's own initiator name (/etc/iscsi/initiatorname.iscsi), if any.
@@ -76,9 +77,20 @@ func (m *LinuxMounter) sys(parts ...string) string {
 	return filepath.Join(append([]string{root}, parts...)...)
 }
 
+func (m *LinuxMounter) dev(parts ...string) string {
+	root := m.DevRoot
+	if root == "" {
+		root = "/dev"
+	}
+	return filepath.Join(append([]string{root}, parts...)...)
+}
+
 // hostMountNS is the host's mount namespace: the node plugin runs with hostPID, so PID 1 is the
 // host's init.
 const hostMountNS = "/proc/1/ns/mnt"
+
+// hostIPCNS is the host's IPC namespace, for tools that use device-mapper (hostTool).
+const hostIPCNS = "/proc/1/ns/ipc"
 
 var (
 	hostISCSIAdmOnce sync.Once
@@ -92,6 +104,14 @@ var (
 // host's own iscsiadm, in the host's mount namespace, whenever the plugin runs beside a host;
 // VELOCOR_ISCSIADM=container forces the bundled one.
 func iscsiadm(ctx context.Context, args ...string) *exec.Cmd {
+	return hostTool(ctx, "iscsiadm", args...)
+}
+
+// hostTool runs one of the host's storage tools (iscsiadm, multipath, multipathd) as iscsiadm
+// above: the host's own build in the host's mount namespace when the plugin runs beside a host,
+// as they must agree with the host's daemons and their configuration; else (VELOCOR_ISCSIADM=
+// container, or no host) the one on PATH.
+func hostTool(ctx context.Context, name string, args ...string) *exec.Cmd {
 	hostISCSIAdmOnce.Do(func() {
 		if os.Getenv("VELOCOR_ISCSIADM") == "container" {
 			return
@@ -100,11 +120,24 @@ func iscsiadm(ctx context.Context, args ...string) *exec.Cmd {
 		self, err2 := os.Readlink("/proc/self/ns/mnt")
 		hostISCSIAdm = err1 == nil && err2 == nil && host != self
 	})
+	var cmd *exec.Cmd
 	if !hostISCSIAdm {
-		return exec.CommandContext(ctx, "iscsiadm", args...)
+		cmd = exec.CommandContext(ctx, name, args...)
+	} else {
+		ns := []string{"--mount=" + hostMountNS}
+		if name != "iscsiadm" {
+			// device-mapper waits for udev on a System V semaphore, which is per IPC namespace:
+			// in the pod's, udev on the host never releases it, and `multipath -f` without
+			// multipathd hung until killed (lab).
+			ns = append(ns, "--ipc="+hostIPCNS)
+		}
+		full := append(append(ns, "--", "/usr/bin/env", "PATH=/usr/sbin:/usr/bin:/sbin:/bin", name), args...)
+		cmd = exec.CommandContext(ctx, "nsenter", full...)
 	}
-	full := append([]string{"--mount=" + hostMountNS, "--", "/usr/bin/env", "PATH=/usr/sbin:/usr/bin:/sbin:/bin", "iscsiadm"}, args...)
-	return exec.CommandContext(ctx, "nsenter", full...)
+	// Once ctx ends and the tool is killed, don't wait on its output for longer than this
+	// (anything it started may still hold it open).
+	cmd.WaitDelay = 2 * time.Second
+	return cmd
 }
 
 // iscsiadm keeps its configuration in files that it rewrites in place without locking them,
@@ -115,10 +148,33 @@ func iscsiadm(ctx context.Context, args ...string) *exec.Cmd {
 // node records, per portal (a portal that hangs only holds up attaches through that portal).
 // Logins stay outside the locks: they only read records, which discovery (-o new) no longer
 // rewrites once they exist.
+//
+// Discoveries also run one at a time on the node (iscsiDiscoveryMu): open-iscsi fails
+// SendTargets discoveries run at once, even on different portals ("iSCSI PDU timed out": 14 of
+// 20 pairs in the lab, none run one after another). So each is bounded too
+// (iscsiDiscoveryTimeout): to a portal that doesn't answer it takes iscsiadm 83 s (five tries of
+// 15 s), and every other volume's discovery would wait behind it.
 var (
-	iscsiIfaceMu   sync.Mutex
-	iscsiPortalMus sync.Map // portal -> *sync.Mutex
+	iscsiIfaceMu     sync.Mutex
+	iscsiPortalMus   sync.Map // portal -> *sync.Mutex
+	iscsiDiscoveryMu sync.Mutex
 )
+
+// iscsiDiscoveryTimeout bounds one discovery (a variable for the tests). A discovery that
+// answers takes milliseconds.
+var iscsiDiscoveryTimeout = 20 * time.Second
+
+// iscsiProbe checks that portal accepts connections before its discovery waits for the
+// node's turn: a portal that's down would otherwise make every volume staged after it wait
+// out the discovery timeout in turn (four volumes with a dead portal staged at 20, 40, 61 and
+// 81 s in the lab). A variable for the tests, whose portals are documentation addresses.
+var iscsiProbe = func(ctx context.Context, portal string) error {
+	conn, err := (&net.Dialer{Timeout: 3 * time.Second}).DialContext(ctx, "tcp", portal)
+	if err != nil {
+		return err
+	}
+	return conn.Close()
+}
 
 func lockISCSIPortal(portal string) (unlock func()) {
 	m, _ := iscsiPortalMus.LoadOrStore(portal, new(sync.Mutex))
@@ -231,7 +287,11 @@ func (m *LinuxMounter) ConnectTarget(ctx context.Context, publishCtx map[string]
 			return "", fmt.Errorf("missing target_iqn in publish_context")
 		}
 		byPath := func(a targetAddr) string {
-			return fmt.Sprintf("/dev/disk/by-path/ip-%s-iscsi-%s-lun-%s", iscsiPortalAddr(a.ip, a.port), iqn, lun)
+			return m.dev("disk", "by-path", fmt.Sprintf("ip-%s-iscsi-%s-lun-%s", iscsiPortalAddr(a.ip, a.port), iqn, lun))
+		}
+		// With dm-multipath on the host, every portal is a path (multipath.go).
+		if multipathdRunning(ctx) {
+			return m.connectISCSIMultipath(ctx, addrs, iqn, id, byPath)
 		}
 		// One session only: without dm-multipath, sessions on two portals would give the node
 		// two separate disks for one volume. Keep a session that already exists (a restage,
@@ -322,9 +382,13 @@ func iscsiLogin(ctx context.Context, portal, iqn, iface string, auth chap.Creden
 // at boot, under the portal's lock. -o new only adds records: the default also rewrites the
 // existing ones (other volumes' records, which their logins read, and their node.startup).
 func iscsiDiscover(ctx context.Context, portal, iqn, iface string, auth chap.Credentials) error {
+	// Before any lock: volumes staged together probe a portal that's down at the same time.
+	if err := iscsiProbe(ctx, portal); err != nil {
+		return fmt.Errorf("iSCSI portal %s doesn't answer: %w", portal, err)
+	}
 	defer lockISCSIPortal(portal)()
-	if out, err := iscsiadm(ctx, "-m", "discovery", "-t", "sendtargets", "-p", portal, "-I", iface, "-o", "new").CombinedOutput(); err != nil {
-		return fmt.Errorf("iscsiadm discovery %s: %w (%s)", portal, err, strings.TrimSpace(string(out)))
+	if err := iscsiSendTargets(ctx, portal, iface); err != nil {
+		return err
 	}
 	// Kubernetes decides when this node uses the volume: iscsid must never log in on its own
 	// at boot (node.startup defaults to automatic for discovered records).
@@ -333,6 +397,23 @@ func iscsiDiscover(ctx context.Context, portal, iqn, iface string, auth chap.Cre
 		return fmt.Errorf("iscsiadm set node.startup for %s at %s: %w (%s)", iqn, portal, err, strings.TrimSpace(string(out)))
 	}
 	return iscsiSetAuth(ctx, portal, iqn, iface, auth)
+}
+
+// iscsiSendTargets runs a SendTargets discovery of portal, one at a time on the node and
+// bounded in time (see iscsiDiscoveryMu).
+func iscsiSendTargets(ctx context.Context, portal, iface string) error {
+	iscsiDiscoveryMu.Lock()
+	defer iscsiDiscoveryMu.Unlock()
+	dctx, cancel := context.WithTimeout(ctx, iscsiDiscoveryTimeout)
+	defer cancel()
+	out, err := iscsiadm(dctx, "-m", "discovery", "-t", "sendtargets", "-p", portal, "-I", iface, "-o", "new").CombinedOutput()
+	if err != nil && dctx.Err() == context.DeadlineExceeded && ctx.Err() == nil {
+		return fmt.Errorf("iscsiadm discovery %s: no answer within %v (%s)", portal, iscsiDiscoveryTimeout, strings.TrimSpace(string(out)))
+	}
+	if err != nil {
+		return fmt.Errorf("iscsiadm discovery %s: %w (%s)", portal, err, strings.TrimSpace(string(out)))
+	}
+	return nil
 }
 
 // iscsiSetAuth writes the node record's CHAP settings (under the portal's lock, like every
@@ -367,7 +448,7 @@ func (m *LinuxMounter) DisconnectTarget(ctx context.Context, publishCtx map[stri
 		if iqn == "" {
 			return nil
 		}
-		return iscsiLogoutTargets(ctx, func(t string) bool { return t == iqn })
+		return m.iscsiLogoutTargets(ctx, func(t string) bool { return t == iqn })
 	default:
 		return nvmeDisconnect(ctx, publishCtx["target_nqn"])
 	}
@@ -382,7 +463,7 @@ func (m *LinuxMounter) DisconnectVolume(ctx context.Context, volumeID string) er
 	}
 	mark := ":csi-" + strings.ToLower(volumeID) + "-"
 	var errs []error
-	if err := iscsiLogoutTargets(ctx, func(t string) bool { return strings.Contains(strings.ToLower(t), mark) }); err != nil {
+	if err := m.iscsiLogoutTargets(ctx, func(t string) bool { return strings.Contains(strings.ToLower(t), mark) }); err != nil {
 		errs = append(errs, err)
 	}
 	subs, _ := filepath.Glob(m.sys("class", "nvme-subsystem", "*"))
@@ -444,10 +525,20 @@ func listISCSISessions(ctx context.Context) ([]iscsiSession, error) {
 // iscsiLogoutTargets logs out of every session whose target matches, whatever portal or iface it
 // was opened on, forgets their node records, and checks that none is left: a session that
 // outlives its volume keeps a node logging in to a target that's gone, and an unstage that
-// reported success without logging out would let Kubernetes detach under it.
-func iscsiLogoutTargets(ctx context.Context, match func(target string) bool) error {
+// reported success without logging out would let Kubernetes detach under it. A multipath map
+// over the sessions' disks is removed first, or it would be left without paths.
+func (m *LinuxMounter) iscsiLogoutTargets(ctx context.Context, match func(target string) bool) error {
 	sessions, err := listISCSISessions(ctx)
 	if err != nil {
+		return err
+	}
+	var mine []iscsiSession
+	for _, s := range sessions {
+		if match(s.Target) {
+			mine = append(mine, s)
+		}
+	}
+	if err := m.removeMultipathMaps(ctx, m.sessionDisks(mine)); err != nil {
 		return err
 	}
 	targets := map[string]bool{}
@@ -720,6 +811,18 @@ func (m *LinuxMounter) RescanTarget(ctx context.Context, publishCtx map[string]s
 		if out, err := iscsiadm(ctx, "-m", "node", "-T", iqn, "-R").CombinedOutput(); err != nil {
 			return fmt.Errorf("iscsiadm rescan %s: %w (%s)", iqn, err, strings.TrimSpace(string(out)))
 		}
+		// A multipath map takes the new size only once told to (after every path has it).
+		sessions, err := listISCSISessions(ctx)
+		if err != nil {
+			return err
+		}
+		var mine []iscsiSession
+		for _, s := range sessions {
+			if s.Target == iqn {
+				mine = append(mine, s)
+			}
+		}
+		return m.resizeMultipathMaps(ctx, m.sessionDisks(mine))
 	default:
 		// NVMe namespaces report capacity changes via AEN; force a rescan of every controller
 		// of the subsystem in case the AEN was missed.

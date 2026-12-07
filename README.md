@@ -696,8 +696,37 @@ Each volume is exported on every listed portal, in the listed order:
 - **NVMe/TCP:** nodes connect to every portal, and the kernel's native NVMe multipath (on by
   default on Fedora, RHEL and RHCOS) merges the paths into one device. With native multipath
   off, nodes use only the first portal that answers.
-- **iSCSI:** nodes log in to the first portal that answers. The others are a fallback for the
-  next attach, not active paths (that needs dm-multipath, which the driver doesn't set up yet).
+- **iSCSI:** on nodes that run multipathd (dm-multipath), nodes log in to every portal and use
+  the multipath device. Without multipathd they log in to the first portal that answers, and
+  the others are a fallback for the next attach.
+
+A portal that is down when a volume is attached is skipped, and the volume is attached on the
+paths it has (with iSCSI multipath, after waiting up to 30 s for the others). With either
+protocol, the missing path isn't added when the portal comes back, only at the volume's next
+attach.
+
+**dm-multipath for iSCSI.** Turn multipathd on on the nodes: on Fedora and RHEL,
+`mpathconf --enable --with_multipathd y`; on OpenShift, a MachineConfig that writes
+`/etc/multipath.conf` and enables `multipathd.service` (ready-made ones, and what to check
+first: [deploy/openshift/multipath](deploy/openshift/multipath/README.md)). Also make multipath
+queue I/O while every path is down, as it is while the appliance restarts:
+
+```
+devices {
+    device {
+        vendor "LIO-ORG"
+        product ".*"
+        no_path_retry queue
+    }
+}
+```
+
+Without this, multipath's built-in setting for LIO targets fails I/O after about a minute with
+no path: in the lab, a 90-second outage left the filesystem read-only. A single iSCSI session
+waits two minutes instead. With the setting, I/O waits for as long as the outage lasts (tested
+up to 3 minutes), as with NVMe/TCP. It applies to every LIO-based target the node uses. When one
+path dies, I/O stalls for about 15 s before multipath sends it down another path (NVMe/TCP:
+about 8 s).
 
 A volume keeps its class's list for its lifetime (Kubernetes doesn't let StorageClass
 parameters change), while `defaultPortals` can be changed and applies at each volume's next

@@ -36,7 +36,8 @@ Velocor is a single-node appliance. Each pool is one md array on one appliance's
 - there are no multipath links between appliances. The ANA states in `api/proto` are a
   placeholder for that later feature, and nothing uses them.
 
-Several portals on one appliance give hosts several network paths (NVMe/TCP native multipath),
+Several portals on one appliance give hosts several network paths (NVMe/TCP native multipath,
+iSCSI through dm-multipath on hosts that run it),
 but they all end at the same box.
 
 **What protects data:** RAID inside the appliance, scheduled scrubs, a copy of each pool's

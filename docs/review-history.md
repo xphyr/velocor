@@ -100,7 +100,23 @@ How things are tested: [testing.md](testing.md).
 - **P1-13. The CSI driver picked a volume's portal by chance.** StorageClass parameter `portals`
   and chart `defaultPortals`; several portals and no choice is refused; exports get every listed
   portal; NVMe/TCP nodes connect every path (native multipath). 7c26f5c, 4a38ddd (2026-11-19).
-  Open: iSCSI multipath (TODO.md).
+- **P1-13 (iSCSI). iSCSI used one portal.** With multipathd on the node, the node plugin logs
+  in to every portal at once (30 s for the rest once one path is up) and stages the multipath
+  map; with one path, the map only if multipath takes the disk. Unstage removes the map before
+  logging out; a resize resizes it. Without multipathd, one session as before. Found in the lab:
+  open-iscsi fails discoveries run at once (now one at a time per node, bounded at 20 s, after a
+  3 s connection probe, so a dead portal doesn't hold the others up), and the host's multipath
+  must run in the host's IPC namespace (`multipath -f` hung on device-mapper's udev semaphore).
+  Lab (k3s node VM, two SAN links): failover both ways under writes (iSCSI 15-16 s stall,
+  NVMe/TCP up to 8 s, no errors), a 3-minute outage with `no_path_retry queue` (without it the
+  filesystem went read-only after about a minute), online resize, raw block, four volumes at
+  once, a node restart with one path down, a node without multipathd. On NVW (OpenShift 4.22,
+  MachineConfig from deploy/openshift/multipath): two sessions (SAN and management portal) in
+  one map, the active path cut under writes (16 s stall, no errors), a volume moved across
+  nodes by the MachineConfig drains. RHEL 9's multipath (0.8.7) has no built-in ALUA grouping
+  for LIO block LUNs and put the second path on standby: multipath.conf sets it. On snoarm
+  (single-node OpenShift 5.0, arm64): a volume in use during the MachineConfig reboot came back
+  with both paths in one active group, and the same path cut gave a 16 s stall and no errors.
 - **P1-14. A pool whose disks came back under new IDs stayed UNAVAILABLE.** The reconciler and
   pool import match members by the RAID superblocks on the disks (only when certain; a stripe is
   never guessed) and relink them, keeping their bdev UUIDs. Lab: three pools came back on their
