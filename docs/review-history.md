@@ -114,7 +114,9 @@ How things are tested: [testing.md](testing.md).
   MachineConfig from deploy/openshift/multipath): two sessions (SAN and management portal) in
   one map, the active path cut under writes (16 s stall, no errors), a volume moved across
   nodes by the MachineConfig drains. RHEL 9's multipath (0.8.7) has no built-in ALUA grouping
-  for LIO block LUNs and put the second path on standby: multipath.conf sets it.
+  for LIO block LUNs and put the second path on standby: multipath.conf sets it. On snoarm
+  (single-node OpenShift 5.0, arm64): a volume in use during the MachineConfig reboot came back
+  with both paths in one active group, and the same path cut gave a 16 s stall and no errors.
 - **P1-14. A pool whose disks came back under new IDs stayed UNAVAILABLE.** The reconciler and
   pool import match members by the RAID superblocks on the disks (only when certain; a stripe is
   never guessed) and relink them, keeping their bdev UUIDs. Lab: three pools came back on their

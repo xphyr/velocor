@@ -22,7 +22,8 @@ Apply the one for every pool whose nodes run pods with Velocor iSCSI volumes. Cu
 ## Before you apply
 
 - **The nodes reboot.** The Machine Config Operator applies the change one node at a time and
-  drains each node first. A single-node cluster is unavailable while its node reboots.
+  drains each node first. A single-node cluster isn't drained and is unavailable while its node
+  reboots; its pods start again afterwards, and their iSCSI volumes then use every portal.
 - **Check for an existing `/etc/multipath.conf`.** A node installed with multipath on its boot
   disk (the `rd.multipath` kernel argument), or another MachineConfig, may already manage this
   file. Merge the `devices` section of [multipath.conf](multipath.conf) into that configuration
