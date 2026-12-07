@@ -34,3 +34,19 @@ func TestISCSIAdmSelection(t *testing.T) {
 		t.Fatalf("same mount namespace as PID 1: %q, want the bundled iscsiadm", got)
 	}
 }
+
+// Beside a host, the multipath tools also run in the host's IPC namespace (device-mapper's udev
+// semaphores); iscsiadm only in its mount namespace.
+func TestHostToolNamespaces(t *testing.T) {
+	t.Cleanup(func() { hostISCSIAdmOnce = sync.Once{}; hostISCSIAdm = false })
+	hostISCSIAdmOnce = sync.Once{}
+	hostISCSIAdmOnce.Do(func() {})
+	hostISCSIAdm = true
+	for name, wantIPC := range map[string]bool{"iscsiadm": false, "multipath": true, "multipathd": true} {
+		got := strings.Join(hostTool(context.Background(), name, "-x").Args, " ")
+		if !strings.HasPrefix(got, "nsenter --mount="+hostMountNS) || !strings.HasSuffix(got, " "+name+" -x") ||
+			strings.Contains(got, "--ipc="+hostIPCNS) != wantIPC {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+}

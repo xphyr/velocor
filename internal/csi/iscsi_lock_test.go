@@ -25,7 +25,7 @@ case "$*" in
   "-m iface -I "*" -o new") busy iface; echo "iface.initiatorname = <empty>" > "$d/iface" ;;
   "-m iface -I "*" -o update "*) busy iface; echo "iface.initiatorname = ${*: -1}" > "$d/iface" ;;
   "-m iface -I "*) busy iface; [ -f "$d/iface" ] || exit 21; echo "iface.iscsi_ifacename = $4"; cat "$d/iface" ;;
-  "-m discovery "*) busy "portal-$6" ;;
+  "-m discovery "*) busy "portal-$6"; busy discovery ;;
   "-m node -T "*" -o update "*) busy "portal-$6" ;;
 esac
 `
@@ -36,7 +36,16 @@ esac
 	t.Setenv("VELOCOR_ISCSIADM", "container")
 	hostISCSIAdmOnce, hostISCSIAdm = sync.Once{}, false
 	t.Cleanup(func() { hostISCSIAdmOnce, hostISCSIAdm = sync.Once{}, false })
+	noProbe(t)
 	return dir
+}
+
+// noProbe makes every portal answer the connection probe (the tests' portals are
+// documentation addresses).
+func noProbe(t *testing.T) {
+	probe := iscsiProbe
+	iscsiProbe = func(context.Context, string) error { return nil }
+	t.Cleanup(func() { iscsiProbe = probe })
 }
 
 func fakeCalls(t *testing.T, dir, substr string) int {
@@ -103,7 +112,7 @@ func TestIfaceInitiatorName(t *testing.T) {
 
 // Discovery on one portal (which rewrites its send_targets entry and creates node records) runs
 // one at a time, only adds records (-o new: the default rewrites other volumes' records), and
-// doesn't wait for discovery on another portal.
+// never runs while another portal's discovery does (open-iscsi fails discoveries run at once).
 func TestISCSIDiscoveryConcurrentStages(t *testing.T) {
 	dir := fakeISCSIAdmConfig(t)
 	var wg sync.WaitGroup

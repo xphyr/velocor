@@ -38,6 +38,11 @@ under KVM (no root needed; CI runs this and publishes no images unless it passes
 - **CSI on OpenShift (x86 and Arm clusters):** provision, mount, cross-node re-attach, online
   expansion, snapshots and restore, clones, raw block, RWX block and KubeVirt live migration,
   group snapshots, CBT with upstream's verifier, NVMe/TCP and iSCSI.
+- **Multipath (k3s node VM and the appliance VM, two SAN links):** iSCSI with dm-multipath and
+  NVMe/TCP native multipath; one path cut, then the other, under writes; every path down for
+  90 s and 3 minutes; online resize; raw block; four volumes at once; a node restart with one
+  path down; a node without multipathd. The links are QEMU UDP socket netdevs between the two
+  VMs (no privileges needed), and QMP `set_link` cuts one.
 - **Performance:** [performance.md](performance.md).
 
 ## Emulated disk errors
