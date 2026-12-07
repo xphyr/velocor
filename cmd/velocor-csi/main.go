@@ -36,6 +36,7 @@ func main() {
 		identity = flag.String("node-identity", envOr("VELOCOR_NODE_IDENTITY", string(csi.IdentityHost)),
 			"Names nodes connect under: host (the host's own hostnqn/hostid/IQN, reported through a ConfigMap) or derived (made up from the node name)")
 		namespace = flag.String("namespace", os.Getenv("POD_NAMESPACE"), "The driver's namespace (node identity ConfigMaps)")
+		kubelet   = flag.String("kubelet-dir", "/var/lib/kubelet", "The kubelet's root directory (node plugin: staged volumes, whose missing paths it connects); empty: no path repair")
 	)
 	flag.Parse()
 
@@ -106,6 +107,7 @@ func main() {
 		Credentials:      creds,
 		HostIdentity:     hostID,
 		NodeIdentities:   nodeIDs,
+		KubeletDir:       *kubelet,
 	})
 	if err != nil {
 		log.Fatalf("init velocor-csi: %v", err)

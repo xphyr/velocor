@@ -17,6 +17,7 @@ import (
 const stageMetaFilename = ".velocor-stage.json"
 
 type stageMetadata struct {
+	VolumeID       string            `json:"volume_id,omitempty"` // absent in older ones (volumeIDFromTarget)
 	DevicePath     string            `json:"device_path"`
 	PublishContext map[string]string `json:"publish_context"`
 	IsBlock        bool              `json:"is_block"`
@@ -32,6 +33,8 @@ type NodeServer struct {
 	stagingPaths     map[string]string // volume ID -> staging_target_path (for NodeExpandVolume)
 	mu               sync.Mutex        // guards the maps only; never held across I/O
 	busy             map[string]bool   // volume IDs with an operation in progress
+	kubeletDir       string            // where staged volumes are found, for the path repair (paths.go)
+	pathErrs         map[string]string // volume ID -> the last path repair error logged
 }
 
 // lockVolume serializes operations per volume. Calls for other volumes proceed, so one hung
@@ -59,6 +62,7 @@ func NewNodeServer(nodeID string, mounter Mounter) *NodeServer {
 		publishedTargets: map[string]map[string]bool{},
 		stagingPaths:     map[string]string{},
 		busy:             map[string]bool{},
+		pathErrs:         map[string]string{},
 	}
 }
 
@@ -149,6 +153,7 @@ func (s *NodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolu
 	}
 
 	meta := stageMetadata{
+		VolumeID:       req.GetVolumeId(),
 		DevicePath:     devPath,
 		PublishContext: req.GetPublishContext(),
 		IsBlock:        isBlock,

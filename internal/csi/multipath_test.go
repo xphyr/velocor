@@ -56,11 +56,19 @@ case "$*" in
   "resize map "*) echo ok ;;
 esac
 `,
+		// multipath <disk> sets up map dm-9 over the disk when there's a file "creates".
 		"multipath": `#!/bin/bash
 d="$(dirname "$0")"; echo "multipath $*" >> "$d/calls"
 case "$1" in
   -c) [ -f "$d/claims" ] ;;
+  "$ROOT"/dev/sd*) [ -f "$d/creates" ] && { sd=$(basename "$1")
+    mkdir -p "$ROOT/sys/block/dm-9/dm" "$ROOT/sys/block/$sd/holders/dm-9"
+    echo "mpath-` + mpWWID + `" > "$ROOT/sys/block/dm-9/dm/uuid"; touch "$ROOT/dev/dm-9"; } ;;
 esac
+`,
+		// nvme connect is logged only.
+		"nvme": `#!/bin/bash
+d="$(dirname "$0")"; echo "nvme $*" >> "$d/calls"
 `,
 	}
 	for name, s := range scripts {
@@ -72,21 +80,23 @@ esac
 	t.Setenv("ROOT", l.root)
 	t.Setenv("VELOCOR_ISCSIADM", "container")
 	// The probe finds a portal down when it has a file unreachable-<portal>.
-	probe := iscsiProbe
-	iscsiProbe = func(_ context.Context, portal string) error {
+	probe := portalProbe
+	portalProbe = func(_ context.Context, portal string) error {
 		if _, err := os.Stat(filepath.Join(l.dir, "unreachable-"+portal)); err == nil {
 			time.Sleep(300 * time.Millisecond) // the connect timeout
 			return errors.New("connect: i/o timeout")
 		}
 		return nil
 	}
-	t.Cleanup(func() { iscsiProbe = probe })
+	t.Cleanup(func() { portalProbe = probe })
 	hostISCSIAdmOnce, hostISCSIAdm = sync.Once{}, false
 	t.Cleanup(func() { hostISCSIAdmOnce, hostISCSIAdm = sync.Once{}, false })
 	grace, wait, poll, disc := multipathPathGrace, multipathMapWait, multipathPoll, iscsiDiscoveryTimeout
 	multipathPathGrace, multipathMapWait, multipathPoll = 300*time.Millisecond, 300*time.Millisecond, 20*time.Millisecond
 	iscsiDiscoveryTimeout = 300 * time.Millisecond
-	t.Cleanup(func() { multipathPathGrace, multipathMapWait, multipathPoll, iscsiDiscoveryTimeout = grace, wait, poll, disc })
+	t.Cleanup(func() {
+		multipathPathGrace, multipathMapWait, multipathPoll, iscsiDiscoveryTimeout = grace, wait, poll, disc
+	})
 	return l
 }
 
@@ -302,5 +312,136 @@ func TestISCSIUnreachablePortalSkipped(t *testing.T) {
 	// One probe's timeout (300 ms), not four in turn.
 	if d := time.Since(start); d > 900*time.Millisecond || l.calls("-m discovery -t sendtargets -p "+portalA) != 0 {
 		t.Errorf("took %v, %d discoveries of the unreachable portal", d, l.calls("-m discovery -t sendtargets -p "+portalA))
+	}
+}
+
+// One portal answers and multipath won't take one path by itself: a volume with more portals
+// still goes on a map (multipath <disk>), so the others can join it later; if no map comes, the
+// disk by itself.
+func TestISCSIOnePathStillMapped(t *testing.T) {
+	for _, creates := range []bool{true, false} {
+		l := newMPLab(t)
+		l.file("running", "")
+		l.file("down-"+portalB, "")
+		l.disk("sdb", portalA, "2")
+		want := filepath.Join(l.root, "dev/sdb")
+		if creates {
+			l.file("creates", "")
+			want = filepath.Join(l.root, "dev/dm-9")
+		}
+		dev, err := l.connect()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if dev != want {
+			t.Errorf("creates %v: staged %s, want %s", creates, dev, want)
+		}
+		if l.calls("multipath "+filepath.Join(l.root, "dev/sdb")) != 1 {
+			t.Errorf("creates %v: multipath wasn't asked for a map", creates)
+		}
+	}
+	// One portal only: the disk as multipath leaves it, as before.
+	l := newMPLab(t)
+	l.file("running", "")
+	l.file("creates", "")
+	l.disk("sdb", portalA, "2")
+	dev, err := l.m.ConnectTarget(context.Background(), map[string]string{"protocol": "ISCSI", "target_iqn": mpIQN,
+		"portals": portalA}, HostIdentity{})
+	if err != nil || dev != filepath.Join(l.root, "dev/sdb") || l.calls("multipath "+filepath.Join(l.root, "dev")) != 0 {
+		t.Fatalf("one portal: staged %s (%v)", dev, err)
+	}
+}
+
+// Sessions queue I/O while they're down (replacement_timeout -1, as NVMe/TCP's ctrl-loss-tmo):
+// set in the node record before the login.
+func TestISCSIReplacementTimeout(t *testing.T) {
+	l := newMPLab(t)
+	l.disk("sdb", portalA, "2")
+	if _, err := l.connect(); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(filepath.Join(l.dir, "calls"))
+	set := strings.Index(string(b), "-p "+portalA+" -I default -o update -n node.session.timeo.replacement_timeout -v -1")
+	login := strings.Index(string(b), "-p "+portalA+" -I default --login")
+	if set < 0 || login < set {
+		t.Fatalf("want the replacement timeout set before the login:\n%s", b)
+	}
+}
+
+// The path repair logs in to the portals a volume on a multipath map has no session through;
+// not for a volume on a disk by itself, nor without multipathd.
+func TestISCSIRepairPaths(t *testing.T) {
+	pc := map[string]string{"protocol": "ISCSI", "target_iqn": mpIQN, "portals": portalA + "," + portalB}
+	l := newMPLab(t)
+	l.file("running", "")
+	l.disk("sdb", portalA, "2")
+	l.mapOver("dm-3", "sdb")
+	l.file("down-"+portalB, "")
+	if err := os.MkdirAll(filepath.Join(l.root, "dev/disk/by-path"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(l.root, "dev/sdb"), l.m.iscsiByPath(targetAddr{"192.0.2.10", "3260"}, mpIQN, "0")); err != nil {
+		t.Fatal(err)
+	}
+	dm := filepath.Join(l.root, "dev/dm-3")
+	added, err := l.m.RepairPaths(context.Background(), pc, dm, HostIdentity{})
+	if len(added) != 0 || err == nil || !strings.Contains(err.Error(), portalB) {
+		t.Fatalf("portal still down: added %v, err %v", added, err)
+	}
+	_ = os.Remove(filepath.Join(l.dir, "down-"+portalB))
+	l.disk("sdc", portalB, "3")
+	added, err = l.m.RepairPaths(context.Background(), pc, dm, HostIdentity{})
+	if err != nil || len(added) != 1 || added[0] != portalB {
+		t.Fatalf("portal back: added %v, err %v", added, err)
+	}
+	if l.calls("--login") != 2 || l.calls("-p "+portalA+" -I default --login") != 0 {
+		t.Fatal("want logins on the missing portal only")
+	}
+	// Both paths there: nothing to do.
+	if added, err := l.m.RepairPaths(context.Background(), pc, dm, HostIdentity{}); err != nil || len(added) != 0 || l.calls("--login") != 2 {
+		t.Fatalf("all paths there: added %v, err %v", added, err)
+	}
+	// A disk staged by itself, or no multipathd: left alone.
+	l2 := newMPLab(t)
+	l2.file("running", "")
+	l2.disk("sdc", portalB, "3")
+	if added, err := l2.m.RepairPaths(context.Background(), pc, filepath.Join(l2.root, "dev/sdb"), HostIdentity{}); err != nil || len(added) != 0 {
+		t.Fatalf("disk by itself: added %v, err %v", added, err)
+	}
+	_ = os.Remove(filepath.Join(l2.dir, "running"))
+	if added, err := l2.m.RepairPaths(context.Background(), pc, filepath.Join(l2.root, "dev/dm-3"), HostIdentity{}); err != nil || len(added) != 0 {
+		t.Fatalf("no multipathd: added %v, err %v", added, err)
+	}
+	if l2.calls("--login") != 0 {
+		t.Fatal("logged in where it shouldn't")
+	}
+}
+
+// NVMe/TCP with native multipath: the repair connects the portals the subsystem has no
+// controller at (one that's reconnecting counts as there); a portal that doesn't answer is
+// skipped before nvme connect. Without native multipath, nothing.
+func TestNVMeRepairPaths(t *testing.T) {
+	const nqn = "nqn.2026-11.io.velocor:csi-vol-aaa-ede24dfd845f"
+	pc := map[string]string{"protocol": "NVMEOF_TCP", "target_nqn": nqn, "portals": "192.0.2.10:4420,198.51.100.10:4420"}
+	l := newMPLab(t)
+	l.file("sys/module/nvme_core/parameters/multipath", "Y\n")
+	l.file("sys/class/nvme/nvme0/subsysnqn", nqn+"\n")
+	l.file("sys/class/nvme/nvme0/address", "traddr=192.0.2.10,trsvcid=4420,src_addr=192.0.2.99\n")
+	l.file("sys/class/nvme/nvme1/subsysnqn", "nqn.2026-11.io.velocor:csi-vol-other-1\n")
+	l.file("sys/class/nvme/nvme1/address", "traddr=198.51.100.10,trsvcid=4420\n")
+	l.file("unreachable-198.51.100.10:4420", "")
+	added, err := l.m.RepairPaths(context.Background(), pc, "/dev/nvme0n1", HostIdentity{})
+	if len(added) != 0 || err == nil || l.calls("nvme connect") != 0 {
+		t.Fatalf("portal down: added %v, err %v, %d connects", added, err, l.calls("nvme connect"))
+	}
+	_ = os.Remove(filepath.Join(l.dir, "unreachable-198.51.100.10:4420"))
+	added, err = l.m.RepairPaths(context.Background(), pc, "/dev/nvme0n1", HostIdentity{})
+	if err != nil || len(added) != 1 || added[0] != "198.51.100.10:4420" ||
+		l.calls("nvme connect -t tcp -a 198.51.100.10 -s 4420 -n "+nqn+" --ctrl-loss-tmo=-1") != 1 || l.calls("nvme connect") != 1 {
+		t.Fatalf("added %v, err %v", added, err)
+	}
+	l.file("sys/module/nvme_core/parameters/multipath", "N\n")
+	if added, err := l.m.RepairPaths(context.Background(), pc, "/dev/nvme0n1", HostIdentity{}); err != nil || len(added) != 0 || l.calls("nvme connect") != 1 {
+		t.Fatalf("without native multipath: added %v, err %v", added, err)
 	}
 }

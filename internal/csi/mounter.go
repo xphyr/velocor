@@ -51,6 +51,9 @@ type Mounter interface {
 	ResizeFilesystem(ctx context.Context, devicePath, mountPath string) error
 	// RescanTarget makes the host pick up a capacity change of an attached volume.
 	RescanTarget(ctx context.Context, publishCtx map[string]string) error
+	// RepairPaths connects the paths a staged volume (on devicePath) is missing, as host id,
+	// and returns the portals it connected (paths.go).
+	RepairPaths(ctx context.Context, publishCtx map[string]string, devicePath string, id HostIdentity) ([]string, error)
 	GetVolumeStats(path string) (VolumeStats, error)
 }
 
@@ -164,11 +167,12 @@ var (
 // answers takes milliseconds.
 var iscsiDiscoveryTimeout = 20 * time.Second
 
-// iscsiProbe checks that portal accepts connections before its discovery waits for the
-// node's turn: a portal that's down would otherwise make every volume staged after it wait
-// out the discovery timeout in turn (four volumes with a dead portal staged at 20, 40, 61 and
-// 81 s in the lab). A variable for the tests, whose portals are documentation addresses.
-var iscsiProbe = func(ctx context.Context, portal string) error {
+// portalProbe checks that portal (address:port) accepts connections: before an iSCSI discovery
+// waits for the node's turn (a portal that's down would otherwise make every volume staged
+// after it wait out the discovery timeout in turn: four volumes with a dead portal staged at 20,
+// 40, 61 and 81 s in the lab), and before the path repair connects a missing path. A variable
+// for the tests, whose portals are documentation addresses.
+var portalProbe = func(ctx context.Context, portal string) error {
 	conn, err := (&net.Dialer{Timeout: 3 * time.Second}).DialContext(ctx, "tcp", portal)
 	if err != nil {
 		return err
@@ -286,9 +290,7 @@ func (m *LinuxMounter) ConnectTarget(ctx context.Context, publishCtx map[string]
 		if iqn == "" {
 			return "", fmt.Errorf("missing target_iqn in publish_context")
 		}
-		byPath := func(a targetAddr) string {
-			return m.dev("disk", "by-path", fmt.Sprintf("ip-%s-iscsi-%s-lun-%s", iscsiPortalAddr(a.ip, a.port), iqn, lun))
-		}
+		byPath := func(a targetAddr) string { return m.iscsiByPath(a, iqn, lun) }
 		// With dm-multipath on the host, every portal is a path (multipath.go).
 		if multipathdRunning(ctx) {
 			return m.connectISCSIMultipath(ctx, addrs, iqn, id, byPath)
@@ -334,23 +336,8 @@ func (m *LinuxMounter) ConnectTarget(ctx context.Context, publishCtx map[string]
 			if connected > 0 && !multipath {
 				break
 			}
-			// Keep reconnecting for as long as it takes: an appliance or data-plane restart
-			// (which can include volume-store recovery) must stall I/O, not fail it. With the
-			// kernel's default ctrl_loss_tmo (600 s) pods got I/O errors during a 16-minute
-			// recovery.
-			args := []string{"connect", "-t", trtype, "-a", a.ip, "-s", a.port, "-n", nqn, "--ctrl-loss-tmo=-1", "--reconnect-delay=5"}
-			if id.HostNQN != "" {
-				args = append(args, "-q", id.HostNQN, "-I", id.HostID)
-			}
-			if m.Auth.NVMeKey != "" {
-				args = append(args, "--dhchap-secret", m.Auth.NVMeKey)
-				if m.Auth.NVMeCtrlKey != "" {
-					args = append(args, "--dhchap-ctrl-secret", m.Auth.NVMeCtrlKey)
-				}
-			}
-			out, err := exec.CommandContext(ctx, "nvme", args...).CombinedOutput()
-			if err != nil && !strings.Contains(strings.ToLower(string(out)), "already connected") {
-				errs = append(errs, fmt.Errorf("nvme connect %s at %s: %w (%s)", nqn, net.JoinHostPort(a.ip, a.port), err, strings.TrimSpace(string(out))))
+			if err := m.nvmeConnect(ctx, trtype, a, nqn, id); err != nil {
+				errs = append(errs, err)
 				continue
 			}
 			connected++
@@ -363,6 +350,34 @@ func (m *LinuxMounter) ConnectTarget(ctx context.Context, publishCtx map[string]
 		}
 		return m.waitForNVMeDevice(ctx, nqn, publishCtx["namespace_id"], publishCtx["volume_uuid"])
 	}
+}
+
+// iscsiByPath is the udev link to LUN lun of target iqn through portal a: there while the
+// host has a session there (logged in, or trying to get back).
+func (m *LinuxMounter) iscsiByPath(a targetAddr, iqn, lun string) string {
+	return m.dev("disk", "by-path", fmt.Sprintf("ip-%s-iscsi-%s-lun-%s", iscsiPortalAddr(a.ip, a.port), iqn, lun))
+}
+
+// nvmeConnect connects this host to subsystem nqn at a; a path that's already there is kept.
+func (m *LinuxMounter) nvmeConnect(ctx context.Context, trtype string, a targetAddr, nqn string, id HostIdentity) error {
+	// Keep reconnecting for as long as it takes: an appliance or data-plane restart (which can
+	// include volume-store recovery) must stall I/O, not fail it. With the kernel's default
+	// ctrl_loss_tmo (600 s) pods got I/O errors during a 16-minute recovery.
+	args := []string{"connect", "-t", trtype, "-a", a.ip, "-s", a.port, "-n", nqn, "--ctrl-loss-tmo=-1", "--reconnect-delay=5"}
+	if id.HostNQN != "" {
+		args = append(args, "-q", id.HostNQN, "-I", id.HostID)
+	}
+	if m.Auth.NVMeKey != "" {
+		args = append(args, "--dhchap-secret", m.Auth.NVMeKey)
+		if m.Auth.NVMeCtrlKey != "" {
+			args = append(args, "--dhchap-ctrl-secret", m.Auth.NVMeCtrlKey)
+		}
+	}
+	out, err := exec.CommandContext(ctx, "nvme", args...).CombinedOutput()
+	if err != nil && !strings.Contains(strings.ToLower(string(out)), "already connected") {
+		return fmt.Errorf("nvme connect %s at %s: %w (%s)", nqn, net.JoinHostPort(a.ip, a.port), err, strings.TrimSpace(string(out)))
+	}
+	return nil
 }
 
 // iscsiLogin discovers iqn at portal and logs in through iface.
@@ -383,18 +398,27 @@ func iscsiLogin(ctx context.Context, portal, iqn, iface string, auth chap.Creden
 // existing ones (other volumes' records, which their logins read, and their node.startup).
 func iscsiDiscover(ctx context.Context, portal, iqn, iface string, auth chap.Credentials) error {
 	// Before any lock: volumes staged together probe a portal that's down at the same time.
-	if err := iscsiProbe(ctx, portal); err != nil {
+	if err := portalProbe(ctx, portal); err != nil {
 		return fmt.Errorf("iSCSI portal %s doesn't answer: %w", portal, err)
 	}
 	defer lockISCSIPortal(portal)()
 	if err := iscsiSendTargets(ctx, portal, iface); err != nil {
 		return err
 	}
-	// Kubernetes decides when this node uses the volume: iscsid must never log in on its own
-	// at boot (node.startup defaults to automatic for discovered records).
-	if out, err := iscsiadm(ctx, "-m", "node", "-T", iqn, "-p", portal, "-I", iface, "-o", "update",
-		"-n", "node.startup", "-v", "manual").CombinedOutput(); err != nil {
-		return fmt.Errorf("iscsiadm set node.startup for %s at %s: %w (%s)", iqn, portal, err, strings.TrimSpace(string(out)))
+	for _, kv := range [][2]string{
+		// Kubernetes decides when this node uses the volume: iscsid must never log in on its own
+		// at boot (node.startup defaults to automatic for discovered records).
+		{"node.startup", "manual"},
+		// A session that drops queues I/O until it's back, as NVMe/TCP does (--ctrl-loss-tmo=-1):
+		// an appliance restart or a long network outage must stall a pod, not fail its writes
+		// (open-iscsi's default fails them after 120 s). multipathd lowers this to its
+		// fast_io_fail_tmo on the paths it takes; its map then queues (no_path_retry queue).
+		{"node.session.timeo.replacement_timeout", "-1"},
+	} {
+		if out, err := iscsiadm(ctx, "-m", "node", "-T", iqn, "-p", portal, "-I", iface, "-o", "update",
+			"-n", kv[0], "-v", kv[1]).CombinedOutput(); err != nil {
+			return fmt.Errorf("iscsiadm set %s for %s at %s: %w (%s)", kv[0], iqn, portal, err, strings.TrimSpace(string(out)))
+		}
 	}
 	return iscsiSetAuth(ctx, portal, iqn, iface, auth)
 }

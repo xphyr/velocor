@@ -27,6 +27,8 @@ type fakeMounter struct {
 	mounted             map[string]bool
 	disconnectedVolumes []string
 	flushErr            error
+	repaired            []string // "<device> <volume's target>" per RepairPaths call
+	repairErr           error
 }
 
 func newFakeMounter() *fakeMounter {
@@ -100,6 +102,13 @@ func (f *fakeMounter) ResizeFilesystem(_ context.Context, _, _ string) error {
 
 func (f *fakeMounter) RescanTarget(_ context.Context, _ map[string]string) error {
 	return nil
+}
+
+func (f *fakeMounter) RepairPaths(_ context.Context, publishCtx map[string]string, devicePath string, _ HostIdentity) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.repaired = append(f.repaired, devicePath+" "+publishCtx["target_nqn"]+publishCtx["target_iqn"])
+	return nil, f.repairErr
 }
 
 func (f *fakeMounter) GetVolumeStats(_ string) (VolumeStats, error) {
