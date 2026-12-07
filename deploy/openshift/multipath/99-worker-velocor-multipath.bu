@@ -1,0 +1,18 @@
+# Butane source of 99-worker-velocor-multipath.yaml; regenerate with hack/gen-multipath-machineconfigs.sh.
+variant: openshift
+version: 4.14.0
+metadata:
+  name: 99-worker-velocor-multipath
+  labels:
+    machineconfiguration.openshift.io/role: worker
+storage:
+  files:
+    - path: /etc/multipath.conf
+      mode: 0644
+      overwrite: true
+      contents:
+        local: multipath.conf
+systemd:
+  units:
+    - name: multipathd.service
+      enabled: true

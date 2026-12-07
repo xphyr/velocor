@@ -40,7 +40,8 @@ doesn't block the rest.
   (L-7 (b), done); adding disks isn't possible: a second array as another PV of the group, or a
   reshape (RAID1 to RAID10).
 - [ ] **P1-13 (rest). Multipath on the clusters.** iSCSI uses dm-multipath when the node runs
-  multipathd (lab-tested, both protocols): test on NVW and snoarm once multipathd is on there.
+  multipathd (lab-tested, both protocols): test on NVW and snoarm once multipathd is on there
+  (MachineConfigs in deploy/openshift/multipath).
   A path that was down when a volume was attached isn't added when it comes back (both
   protocols), only at the next attach.
 - [ ] **P1-14 (rest). NVMe drives moved to another PCIe slot** aren't relinked (their ID is the PCI

@@ -707,8 +707,9 @@ attach.
 
 **dm-multipath for iSCSI.** Turn multipathd on on the nodes: on Fedora and RHEL,
 `mpathconf --enable --with_multipathd y`; on OpenShift, a MachineConfig that writes
-`/etc/multipath.conf` and enables `multipathd.service`. Also make multipath queue I/O while
-every path is down, as it is while the appliance restarts:
+`/etc/multipath.conf` and enables `multipathd.service` (ready-made ones, and what to check
+first: [deploy/openshift/multipath](deploy/openshift/multipath/README.md)). Also make multipath
+queue I/O while every path is down, as it is while the appliance restarts:
 
 ```
 devices {
