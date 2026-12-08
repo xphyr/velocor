@@ -148,7 +148,10 @@ How things are tested: [testing.md](testing.md).
   requests without valid credentials (sign-ins excepted). Kept a year, at most 100 000 entries.
   `GET /api/v1/audit` (admins; filters by time, actor, result, text), veloctl `audit`, the
   Audit page in the UI; each entry is also logged. `TestAuditLogRecordsChangesAndSignIns`, the
-  `internal/audit` tests.
+  `internal/audit` tests. Lab (disk-test VM, dev-99ec00b): the log recorded the session's
+  changes, reboots and sign-ins with their bodies and results, and kept every entry through a
+  database restore (the restore itself recorded). Actions of the routes that take a verb after
+  the ID now read `POST /api/v1/disks/{id}:claim` rather than the bare prefix.
 - **V-1. Stale member states of a pool whose array was gone.** With none of its disks there the
   data plane lists no array, and the members kept the states last read from it (ACTIVE) beside an
   UNAVAILABLE pool. Slots whose disk is absent now read MISSING; they come back with the disks.
@@ -325,7 +328,14 @@ How things are tested: [testing.md](testing.md).
   `TestScrubGoesThroughEveryArray`, `TestImportPoolOfTwoArrays`), store tests, and the root test
   `TestPoolOfTwoArrays` (data beyond the first array's size; with the second array's disks gone the
   pool stays down, then comes back with them). That test found Settle failing on the volumes of a
-  group still waiting for an array; fixed.
+  group still waiting for an array; fixed. Lab (disk-test VM, dev-99ec00b): two SATA disks added
+  to a mirror of two SSDs, online; 9 GiB written to an 11 GiB volume (more than the first mirror
+  holds; LVM placed 6.4 GiB on the new array) and read back intact after a reboot; a scrub checked
+  both arrays in turn; booted without the new array's disks the pool waited UNAVAILABLE (its
+  volume group inactive, the other pools ONLINE) and came back ONLINE with the data when they
+  returned. The run also found a pool's `allocated_bytes` stale after a volume was purged (any
+  pool): the API's space refresh wrote the free space but not the allocated, and the reconciler
+  then saw nothing to change. Both now keep the three consistent (`TestAllocatedFollowsPurge`).
 
 ## Build, packaging and CI (B)
 

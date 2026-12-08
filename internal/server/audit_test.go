@@ -161,3 +161,17 @@ func TestWithoutAuditLogTheAPIWorksAndWarns(t *testing.T) {
 		t.Fatalf("audit list without a log: %d %s", w.Code, w.Body)
 	}
 }
+
+func TestActionVerb(t *testing.T) {
+	for _, c := range [][3]string{
+		{"POST /api/v1/disks/", "/api/v1/disks/ssd-1:claim", "POST /api/v1/disks/{id}:claim"},
+		{"POST /api/v1/volumes/", "/api/v1/volumes/vol-1:snapshot", "POST /api/v1/volumes/{id}:snapshot"},
+		{"POST /api/v1/snapshots/", "/api/v1/snapshots/snap-1", "POST /api/v1/snapshots/{id}"},
+		{"DELETE /api/v1/volumes/{id}", "/api/v1/volumes/vol-1", "DELETE /api/v1/volumes/{id}"},
+		{"login", "/api/v1/auth/login", "login"},
+	} {
+		if got := actionVerb(c[0], c[1]); got != c[2] {
+			t.Errorf("%s %s: %q, want %q", c[0], c[1], got, c[2])
+		}
+	}
+}

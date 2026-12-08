@@ -218,3 +218,28 @@ func TestSpaceAdmissionPerPool(t *testing.T) {
 		t.Fatalf("stuck pool's create after release: HTTP %d", code)
 	}
 }
+
+// Allocated space follows a purge: the API's refresh after the delete updated the free space
+// but not allocated_bytes, and the reconciler then saw nothing to change.
+func TestAllocatedFollowsPurge(t *testing.T) {
+	h := newHarness(t)
+	id, _ := spacePool(t, h)
+	h.reconcile()
+	vol := h.volume(id, "v", 100*mib)
+	for i := range 10 {
+		h.fake.WriteChunk(vol["uuid"].(string), uint64(i))
+	}
+	h.reconcile()
+	if p := h.getPool(id); p["allocated_bytes"] != float64(10*mib) {
+		t.Fatalf("after writing: allocated %v", p["allocated_bytes"])
+	}
+	h.expect(h.do("DELETE", "/api/v1/volumes/"+vol["id"].(string), h.admin, nil))(http.StatusOK)
+	h.expect(h.do("DELETE", "/api/v1/deleted-volumes/"+vol["id"].(string), h.admin, nil))(http.StatusOK)
+	for range 2 {
+		p := h.getPool(id)
+		if p["allocated_bytes"] != float64(0) || p["free_bytes"] != p["total_bytes"] {
+			t.Fatalf("after the purge: allocated %v free %v total %v", p["allocated_bytes"], p["free_bytes"], p["total_bytes"])
+		}
+		h.reconcile()
+	}
+}

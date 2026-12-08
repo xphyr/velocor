@@ -36,7 +36,8 @@ under KVM (no root needed; CI runs this and publishes no images unless it passes
 - **Disks (QEMU lab VM):** AHCI SATA, virtio-SCSI and NVMe members; hot-unplug
   under writes, replace, rebuild, reboots, start-degraded, pool import, write-cache control;
   disks moved to another controller or PCIe slot (relinked), also with another drive in the
-  slot an NVMe drive left.
+  slot an NVMe drive left; disks added to a pool as a second array (data beyond the first, a
+  scrub over both, a boot without the new array's disks).
 - **CSI on OpenShift (x86 and Arm clusters):** provision, mount, cross-node re-attach, online
   expansion, snapshots and restore, clones, raw block, RWX block and KubeVirt live migration,
   group snapshots, CBT with upstream's verifier, NVMe/TCP and iSCSI.

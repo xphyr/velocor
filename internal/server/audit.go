@@ -146,6 +146,7 @@ func (s *Server) serveAudited(w http.ResponseWriter, r *http.Request, serve func
 	if e.Action == "" {
 		e.Action = r.Method + " " + r.URL.Path // no route matched
 	}
+	e.Action = actionVerb(e.Action, r.URL.Path)
 	if r.URL.RawQuery != "" {
 		e.Path += "?" + r.URL.RawQuery
 	}
@@ -202,6 +203,24 @@ func answerFacts(answer []byte, status int) (errMsg, resource string) {
 		}
 	}
 	return "", ""
+}
+
+// actionVerb names the action of a prefix route ("POST /api/v1/disks/") that serves
+// "<collection>/{id}:<verb>" paths: "POST /api/v1/disks/{id}:claim".
+func actionVerb(action, path string) string {
+	method, prefix, ok := strings.Cut(action, " ")
+	if !ok || !strings.HasSuffix(prefix, "/") {
+		return action
+	}
+	rest, ok := strings.CutPrefix(path, prefix)
+	if !ok {
+		return action
+	}
+	_, verb, ok := strings.Cut(rest, ":")
+	if !ok || verb == "" || strings.Contains(verb, "/") {
+		return action + "{id}"
+	}
+	return method + " " + prefix + "{id}:" + verb
 }
 
 func truncate(s string, n int) string {

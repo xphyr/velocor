@@ -552,7 +552,7 @@ func (r *Reconciler) reconcilePools(ctx context.Context, p *pass, examined bool)
 				changed = true
 				cur.ThinMetadataBytes, cur.ThinMetadataUsedBytes = metaTotal, metaUsed
 			}
-			if lvs != nil && (cur.TotalBytes != total || cur.FreeBytes != free) {
+			if lvs != nil && (cur.TotalBytes != total || cur.FreeBytes != free || cur.AllocatedBytes != total-min(free, total)) {
 				changed = true
 				cur.TotalBytes, cur.FreeBytes = total, free
 				cur.AllocatedBytes = 0

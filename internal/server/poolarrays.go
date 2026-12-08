@@ -43,7 +43,7 @@ func (s *Server) handleAddPoolArray(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.checkLevel(pool.RaidLevel, len(req.DiskIDs)); err != nil {
-		writeError(w, fmt.Errorf("%w: the disks added to pool %s become another %s array: %v", store.ErrInvalidArgument, pool.ID, pool.RaidLevel, err))
+		writeError(w, fmt.Errorf("the disks added to pool %s become another %s array: %w", pool.ID, pool.RaidLevel, err))
 		return
 	}
 	var handles []string
