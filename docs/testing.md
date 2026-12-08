@@ -34,7 +34,9 @@ under KVM (no root needed; CI runs this and publishes no images unless it passes
   only `velocor-admin` key logins; `bootc switch` / rollback keep the database; upgrades through
   the API with pre-upgrade backups.
 - **Disks (QEMU lab VM):** AHCI SATA, virtio-SCSI and NVMe members; hot-unplug
-  under writes, replace, rebuild, reboots, start-degraded, pool import, write-cache control.
+  under writes, replace, rebuild, reboots, start-degraded, pool import, write-cache control;
+  disks moved to another controller or PCIe slot (relinked), also with another drive in the
+  slot an NVMe drive left.
 - **CSI on OpenShift (x86 and Arm clusters):** provision, mount, cross-node re-attach, online
   expansion, snapshots and restore, clones, raw block, RWX block and KubeVirt live migration,
   group snapshots, CBT with upstream's verifier, NVMe/TCP and iSCSI.

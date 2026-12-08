@@ -39,12 +39,6 @@ doesn't block the rest.
 - [ ] **L-7 (rest). Pools can't take more disks.** A RAID1 grows onto larger replacement disks
   (L-7 (b), done); adding disks isn't possible: a second array as another PV of the group, or a
   reshape (RAID1 to RAID10).
-- [ ] **P1-14 (rest). NVMe drives moved to another PCIe slot** aren't relinked (their ID is the PCI
-  address); relinking should also raise an event, not just a log line.
-- [ ] **P1-4 (rest).** A `deletionProtection` StorageClass parameter (clones from snapshots take
-  another API path, so both need it); a retention period for snapshots without clones.
-- [ ] **P1-3 (rest).** A pending network change is forgotten if velod restarts during its window
-  (NetworkManager still rolls it back, but it can't be confirmed any more).
 - [ ] **P1-1 (rest).** Alert delivery to a real email / webhook receiver is untested;
   Slack / PagerDuty-native receivers (webhook covers them through relays).
 - [ ] **A-1. API audit log.** Who changed what and when (logins, creates, deletes, access and
