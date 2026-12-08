@@ -1,12 +1,14 @@
 package csi
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	"google.golang.org/grpc"
@@ -45,6 +47,9 @@ type DriverConfig struct {
 	// finds what nodes reported; nil gives every node the derived names.
 	HostIdentity   HostIdentity
 	NodeIdentities NodeIdentities
+	// KubeletDir: the kubelet's root directory, where the node plugin finds its staged volumes
+	// to repair their paths (paths.go); "" turns that off.
+	KubeletDir string
 }
 
 // Driver hosts the CSI Identity, Controller, GroupController and Node gRPC services, and the
@@ -53,6 +58,8 @@ type Driver struct {
 	cfg    DriverConfig
 	server *grpc.Server
 	lis    net.Listener
+	node   *NodeServer        // in node modes
+	stop   context.CancelFunc // ends the node's background work
 }
 
 // NewDriver initializes the CSI gRPC server and registers services per Mode.
@@ -82,6 +89,7 @@ func NewDriver(cfg DriverConfig) (*Driver, error) {
 		csi.RegisterSnapshotMetadataServer(srv, NewSnapshotMetadataServer(cfg.Client))
 	}
 
+	var node *NodeServer
 	switch cfg.Mode {
 	case ModeAll:
 		cs := NewControllerServer(cfg.Client, cfg.NodeID)
@@ -90,9 +98,10 @@ func NewDriver(cfg DriverConfig) (*Driver, error) {
 		cs.SetNodeIdentities(cfg.NodeIdentities)
 		csi.RegisterControllerServer(srv, cs)
 		csi.RegisterGroupControllerServer(srv, NewGroupControllerServer(cfg.Client))
-		ns := NewNodeServer(cfg.NodeID, cfg.Mounter)
-		ns.SetHostIdentity(cfg.HostIdentity)
-		csi.RegisterNodeServer(srv, ns)
+		node = NewNodeServer(cfg.NodeID, cfg.Mounter)
+		node.SetHostIdentity(cfg.HostIdentity)
+		node.SetKubeletDir(cfg.KubeletDir)
+		csi.RegisterNodeServer(srv, node)
 	case ModeController:
 		cs := NewControllerServer(cfg.Client)
 		cs.SetDefaultPortals(cfg.DefaultPortals)
@@ -101,9 +110,10 @@ func NewDriver(cfg DriverConfig) (*Driver, error) {
 		csi.RegisterControllerServer(srv, cs)
 		csi.RegisterGroupControllerServer(srv, NewGroupControllerServer(cfg.Client))
 	case ModeNode:
-		ns := NewNodeServer(cfg.NodeID, cfg.Mounter)
-		ns.SetHostIdentity(cfg.HostIdentity)
-		csi.RegisterNodeServer(srv, ns)
+		node = NewNodeServer(cfg.NodeID, cfg.Mounter)
+		node.SetHostIdentity(cfg.HostIdentity)
+		node.SetKubeletDir(cfg.KubeletDir)
+		csi.RegisterNodeServer(srv, node)
 	default:
 		return nil, fmt.Errorf("unsupported driver mode %q", cfg.Mode)
 	}
@@ -111,6 +121,7 @@ func NewDriver(cfg DriverConfig) (*Driver, error) {
 	return &Driver{
 		cfg:    cfg,
 		server: srv,
+		node:   node,
 	}, nil
 }
 
@@ -131,11 +142,25 @@ func (d *Driver) Run() error {
 		return fmt.Errorf("listen %s %s: %w", scheme, addr, err)
 	}
 	d.lis = lis
+	if d.node != nil {
+		// Before serving: no stage is in progress (LinuxMounter.PruneISCSIRecords).
+		if p, ok := d.node.mounter.(interface{ PruneISCSIRecords(context.Context) }); ok {
+			pctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			p.PruneISCSIRecords(pctx)
+			cancel()
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		d.stop = cancel
+		go d.node.RunPathRepair(ctx)
+	}
 	return d.server.Serve(lis)
 }
 
 // Stop gracefully stops the gRPC server.
 func (d *Driver) Stop() {
+	if d.stop != nil {
+		d.stop()
+	}
 	if d.server != nil {
 		d.server.GracefulStop()
 	}

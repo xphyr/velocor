@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/velocor/velocor/internal/dataplane"
 	"github.com/velocor/velocor/internal/store"
 )
 
@@ -251,5 +252,19 @@ func TestScrubOfOnePoolDoesntStarveTheOthers(t *testing.T) {
 				t.Errorf("scrub of a RAID0 pool: %d %v", code, body)
 			}
 		}
+	}
+}
+
+// A scrub waits for a resync: md runs one sync at a time, and the resync brings the copies into
+// agreement anyway.
+func TestScrubWaitsForResync(t *testing.T) {
+	pool := &store.Pool{RaidLevel: store.RaidLevel1, HealthStatus: store.HealthStatusOnline}
+	rb := &dataplane.Array{State: "online", Slots: 2, Operational: 2}
+	if why := scrubEligible(pool, rb); why != "" {
+		t.Fatalf("idle array: %q", why)
+	}
+	rb.Resync = &dataplane.Resync{Percent: 3}
+	if why := scrubEligible(pool, rb); !strings.Contains(why, "resyncing") {
+		t.Fatalf("resyncing array: %q", why)
 	}
 }

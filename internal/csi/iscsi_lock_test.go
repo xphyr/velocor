@@ -43,9 +43,9 @@ esac
 // noProbe makes every portal answer the connection probe (the tests' portals are
 // documentation addresses).
 func noProbe(t *testing.T) {
-	probe := iscsiProbe
-	iscsiProbe = func(context.Context, string) error { return nil }
-	t.Cleanup(func() { iscsiProbe = probe })
+	probe := portalProbe
+	portalProbe = func(context.Context, string) error { return nil }
+	t.Cleanup(func() { portalProbe = probe })
 }
 
 func fakeCalls(t *testing.T, dir, substr string) int {

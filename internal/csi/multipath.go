@@ -57,9 +57,9 @@ func (m *LinuxMounter) connectISCSIMultipath(ctx context.Context, addrs []target
 				results <- result{dev: dev}
 				return
 			}
-			// The sessions keep open-iscsi's replacement timeout (120 s): multipathd lowers it on
-			// the paths it takes (fast_io_fail_tmo, 5 s), and a disk it leaves alone is a single
-			// path, which needs the long one.
+			// The sessions get the node record's replacement timeout (iscsiDiscover: queue until
+			// back): multipathd lowers it on the paths it takes (fast_io_fail_tmo, 5 s), and a
+			// disk it leaves alone is a single path, which needs the long one.
 			if err := iscsiLogin(lctx, iscsiPortalAddr(a.ip, a.port), iqn, iface, m.Auth); err != nil {
 				results <- result{err: err}
 				return
@@ -102,9 +102,48 @@ func (m *LinuxMounter) connectISCSIMultipath(ctx context.Context, addrs []target
 	}
 	// With one path, multipath may leave the disk alone (find_multipaths); it says so.
 	if len(disks) == 1 && hostTool(ctx, "multipath", "-c", devs[0]).Run() != nil {
+		if len(addrs) == 1 {
+			return devs[0], nil
+		}
+		// Portals that didn't answer: the volume still goes on a map, so that their paths join it
+		// when the path repair (paths.go) logs in later; a disk staged by itself can't be put
+		// under a map while it's in use.
+		if dev := m.createMultipathMap(ctx, disks[0]); dev != "" {
+			return dev, nil
+		}
 		return devs[0], nil
 	}
 	return m.waitForMultipathMap(ctx, disks)
+}
+
+// createMultipathMap sets up a multipath map over the one disk of a volume, which multipathd
+// left alone (find_multipaths: one path), and returns its device; "" if there's none, logged.
+// `multipath <disk>` sets one up for a disk it's given, find_multipaths aside, and records its
+// WWID, so multipathd adds the volume's other paths as they come.
+func (m *LinuxMounter) createMultipathMap(ctx context.Context, disk string) string {
+	if out, err := hostTool(ctx, "multipath", m.dev(disk)).CombinedOutput(); err != nil {
+		log.Printf("multipath %s: %v (%s)", disk, err, strings.TrimSpace(string(out)))
+	}
+	deadline := time.Now().Add(multipathMapWait)
+	for {
+		dm, err := m.multipathMapOf([]string{disk})
+		if err != nil {
+			log.Printf("volume on %s staged without multipath: %v", disk, err)
+			return ""
+		}
+		if dm != "" {
+			return m.dev(dm)
+		}
+		if time.Now().After(deadline) {
+			log.Printf("volume on %s staged without multipath: multipath set up no map for it", disk)
+			return ""
+		}
+		select {
+		case <-ctx.Done():
+			return ""
+		case <-time.After(multipathPoll):
+		}
+	}
 }
 
 // waitForMultipathMap waits for multipathd to set up the map holding disks (asking it once

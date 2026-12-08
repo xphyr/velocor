@@ -133,3 +133,21 @@ func TestGrowable(t *testing.T) {
 		}
 	}
 }
+
+// md's resync (after an unclean stop, or of a new array) is reported with its progress, apart
+// from a rebuild, and the array isn't offered for growing meanwhile.
+func TestArrayResync(t *testing.T) {
+	dir := t.TempDir()
+	p := New(&kernel.Plane{SysRoot: dir, DevRoot: dir}, nil)
+	in := []kernel.MemberStatus{{Device: "sda", Slot: 0, State: []string{"in_sync"}, Size: 4 << 20}, {Device: "sdb", Slot: 1, State: []string{"in_sync"}, Size: 4 << 20}}
+	st := kernel.ArrayStatus{Level: "raid1", RaidDisks: 2, ArrayState: "active", SyncAction: "resync", SyncDone: 250, SyncTotal: 1000,
+		ComponentSectors: 1 << 20, Members: in}
+	a := p.arrayOf("a", &st)
+	if a.Resync == nil || a.Resync.Percent != 25 || a.Rebuild != nil || a.GrowableBytes != 0 {
+		t.Fatalf("resyncing: resync %+v rebuild %+v growable %d", a.Resync, a.Rebuild, a.GrowableBytes)
+	}
+	st.SyncAction, st.SyncDone, st.SyncTotal = "idle", 0, 0
+	if a := p.arrayOf("a", &st); a.Resync != nil || a.GrowableBytes == 0 {
+		t.Fatalf("idle: resync %+v growable %d", a.Resync, a.GrowableBytes)
+	}
+}

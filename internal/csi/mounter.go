@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -51,6 +52,9 @@ type Mounter interface {
 	ResizeFilesystem(ctx context.Context, devicePath, mountPath string) error
 	// RescanTarget makes the host pick up a capacity change of an attached volume.
 	RescanTarget(ctx context.Context, publishCtx map[string]string) error
+	// RepairPaths connects the paths a staged volume (on devicePath) is missing, as host id,
+	// and returns the portals it connected (paths.go).
+	RepairPaths(ctx context.Context, publishCtx map[string]string, devicePath string, id HostIdentity) ([]string, error)
 	GetVolumeStats(path string) (VolumeStats, error)
 }
 
@@ -164,11 +168,12 @@ var (
 // answers takes milliseconds.
 var iscsiDiscoveryTimeout = 20 * time.Second
 
-// iscsiProbe checks that portal accepts connections before its discovery waits for the
-// node's turn: a portal that's down would otherwise make every volume staged after it wait
-// out the discovery timeout in turn (four volumes with a dead portal staged at 20, 40, 61 and
-// 81 s in the lab). A variable for the tests, whose portals are documentation addresses.
-var iscsiProbe = func(ctx context.Context, portal string) error {
+// portalProbe checks that portal (address:port) accepts connections: before an iSCSI discovery
+// waits for the node's turn (a portal that's down would otherwise make every volume staged
+// after it wait out the discovery timeout in turn: four volumes with a dead portal staged at 20,
+// 40, 61 and 81 s in the lab), and before the path repair connects a missing path. A variable
+// for the tests, whose portals are documentation addresses.
+var portalProbe = func(ctx context.Context, portal string) error {
 	conn, err := (&net.Dialer{Timeout: 3 * time.Second}).DialContext(ctx, "tcp", portal)
 	if err != nil {
 		return err
@@ -286,9 +291,7 @@ func (m *LinuxMounter) ConnectTarget(ctx context.Context, publishCtx map[string]
 		if iqn == "" {
 			return "", fmt.Errorf("missing target_iqn in publish_context")
 		}
-		byPath := func(a targetAddr) string {
-			return m.dev("disk", "by-path", fmt.Sprintf("ip-%s-iscsi-%s-lun-%s", iscsiPortalAddr(a.ip, a.port), iqn, lun))
-		}
+		byPath := func(a targetAddr) string { return m.iscsiByPath(a, iqn, lun) }
 		// With dm-multipath on the host, every portal is a path (multipath.go).
 		if multipathdRunning(ctx) {
 			return m.connectISCSIMultipath(ctx, addrs, iqn, id, byPath)
@@ -334,23 +337,8 @@ func (m *LinuxMounter) ConnectTarget(ctx context.Context, publishCtx map[string]
 			if connected > 0 && !multipath {
 				break
 			}
-			// Keep reconnecting for as long as it takes: an appliance or data-plane restart
-			// (which can include volume-store recovery) must stall I/O, not fail it. With the
-			// kernel's default ctrl_loss_tmo (600 s) pods got I/O errors during a 16-minute
-			// recovery.
-			args := []string{"connect", "-t", trtype, "-a", a.ip, "-s", a.port, "-n", nqn, "--ctrl-loss-tmo=-1", "--reconnect-delay=5"}
-			if id.HostNQN != "" {
-				args = append(args, "-q", id.HostNQN, "-I", id.HostID)
-			}
-			if m.Auth.NVMeKey != "" {
-				args = append(args, "--dhchap-secret", m.Auth.NVMeKey)
-				if m.Auth.NVMeCtrlKey != "" {
-					args = append(args, "--dhchap-ctrl-secret", m.Auth.NVMeCtrlKey)
-				}
-			}
-			out, err := exec.CommandContext(ctx, "nvme", args...).CombinedOutput()
-			if err != nil && !strings.Contains(strings.ToLower(string(out)), "already connected") {
-				errs = append(errs, fmt.Errorf("nvme connect %s at %s: %w (%s)", nqn, net.JoinHostPort(a.ip, a.port), err, strings.TrimSpace(string(out))))
+			if err := m.nvmeConnect(ctx, trtype, a, nqn, id); err != nil {
+				errs = append(errs, err)
 				continue
 			}
 			connected++
@@ -363,6 +351,34 @@ func (m *LinuxMounter) ConnectTarget(ctx context.Context, publishCtx map[string]
 		}
 		return m.waitForNVMeDevice(ctx, nqn, publishCtx["namespace_id"], publishCtx["volume_uuid"])
 	}
+}
+
+// iscsiByPath is the udev link to LUN lun of target iqn through portal a: there while the
+// host has a session there (logged in, or trying to get back).
+func (m *LinuxMounter) iscsiByPath(a targetAddr, iqn, lun string) string {
+	return m.dev("disk", "by-path", fmt.Sprintf("ip-%s-iscsi-%s-lun-%s", iscsiPortalAddr(a.ip, a.port), iqn, lun))
+}
+
+// nvmeConnect connects this host to subsystem nqn at a; a path that's already there is kept.
+func (m *LinuxMounter) nvmeConnect(ctx context.Context, trtype string, a targetAddr, nqn string, id HostIdentity) error {
+	// Keep reconnecting for as long as it takes: an appliance or data-plane restart (which can
+	// include volume-store recovery) must stall I/O, not fail it. With the kernel's default
+	// ctrl_loss_tmo (600 s) pods got I/O errors during a 16-minute recovery.
+	args := []string{"connect", "-t", trtype, "-a", a.ip, "-s", a.port, "-n", nqn, "--ctrl-loss-tmo=-1", "--reconnect-delay=5"}
+	if id.HostNQN != "" {
+		args = append(args, "-q", id.HostNQN, "-I", id.HostID)
+	}
+	if m.Auth.NVMeKey != "" {
+		args = append(args, "--dhchap-secret", m.Auth.NVMeKey)
+		if m.Auth.NVMeCtrlKey != "" {
+			args = append(args, "--dhchap-ctrl-secret", m.Auth.NVMeCtrlKey)
+		}
+	}
+	out, err := exec.CommandContext(ctx, "nvme", args...).CombinedOutput()
+	if err != nil && !strings.Contains(strings.ToLower(string(out)), "already connected") {
+		return fmt.Errorf("nvme connect %s at %s: %w (%s)", nqn, net.JoinHostPort(a.ip, a.port), err, strings.TrimSpace(string(out)))
+	}
+	return nil
 }
 
 // iscsiLogin discovers iqn at portal and logs in through iface.
@@ -383,30 +399,54 @@ func iscsiLogin(ctx context.Context, portal, iqn, iface string, auth chap.Creden
 // existing ones (other volumes' records, which their logins read, and their node.startup).
 func iscsiDiscover(ctx context.Context, portal, iqn, iface string, auth chap.Credentials) error {
 	// Before any lock: volumes staged together probe a portal that's down at the same time.
-	if err := iscsiProbe(ctx, portal); err != nil {
+	if err := portalProbe(ctx, portal); err != nil {
 		return fmt.Errorf("iSCSI portal %s doesn't answer: %w", portal, err)
 	}
 	defer lockISCSIPortal(portal)()
-	if err := iscsiSendTargets(ctx, portal, iface); err != nil {
+	if err := iscsiSendTargets(ctx, portal, iface, iqn); err != nil {
 		return err
 	}
-	// Kubernetes decides when this node uses the volume: iscsid must never log in on its own
-	// at boot (node.startup defaults to automatic for discovered records).
-	if out, err := iscsiadm(ctx, "-m", "node", "-T", iqn, "-p", portal, "-I", iface, "-o", "update",
-		"-n", "node.startup", "-v", "manual").CombinedOutput(); err != nil {
-		return fmt.Errorf("iscsiadm set node.startup for %s at %s: %w (%s)", iqn, portal, err, strings.TrimSpace(string(out)))
+	for _, kv := range [][2]string{
+		// Kubernetes decides when this node uses the volume: iscsid must never log in on its own
+		// at boot (node.startup defaults to automatic for discovered records).
+		{"node.startup", "manual"},
+		// A session that drops queues I/O until it's back, as NVMe/TCP does (--ctrl-loss-tmo=-1):
+		// an appliance restart or a long network outage must stall a pod, not fail its writes
+		// (open-iscsi's default fails them after 120 s). multipathd lowers this to its
+		// fast_io_fail_tmo on the paths it takes; its map then queues (no_path_retry queue).
+		{"node.session.timeo.replacement_timeout", "-1"},
+	} {
+		if out, err := iscsiadm(ctx, "-m", "node", "-T", iqn, "-p", portal, "-I", iface, "-o", "update",
+			"-n", kv[0], "-v", kv[1]).CombinedOutput(); err != nil {
+			return fmt.Errorf("iscsiadm set %s for %s at %s: %w (%s)", kv[0], iqn, portal, err, strings.TrimSpace(string(out)))
+		}
 	}
 	return iscsiSetAuth(ctx, portal, iqn, iface, auth)
 }
 
-// iscsiSendTargets runs a SendTargets discovery of portal, one at a time on the node and
-// bounded in time (see iscsiDiscoveryMu).
-func iscsiSendTargets(ctx context.Context, portal, iface string) error {
+// iscsiSendTargets runs a SendTargets discovery of portal for target iqn, one at a time on the
+// node and bounded in time (see iscsiDiscoveryMu).
+//
+// The portal lists every target it offers, other hosts' volumes too, and the discovery makes a
+// node record of each: never logged in to, so never deleted at a logout, they piled up on every
+// node (dozens per node on the clusters). So the records it made for other targets are deleted
+// again. Only those: a record that was there before may be another volume's, between its own
+// discovery and its login. Every discovery holds iscsiDiscoveryMu, so none runs in between.
+func iscsiSendTargets(ctx context.Context, portal, iface, iqn string) error {
 	iscsiDiscoveryMu.Lock()
 	defer iscsiDiscoveryMu.Unlock()
+	before, berr := iscsiNodeRecords(ctx)
 	dctx, cancel := context.WithTimeout(ctx, iscsiDiscoveryTimeout)
 	defer cancel()
 	out, err := iscsiadm(dctx, "-m", "discovery", "-t", "sendtargets", "-p", portal, "-I", iface, "-o", "new").CombinedOutput()
+	if berr == nil {
+		after, _ := iscsiNodeRecords(ctx)
+		for _, r := range after {
+			if r.target != iqn && !slices.Contains(before, r) {
+				iscsiDeleteRecord(ctx, r)
+			}
+		}
+	}
 	if err != nil && dctx.Err() == context.DeadlineExceeded && ctx.Err() == nil {
 		return fmt.Errorf("iscsiadm discovery %s: no answer within %v (%s)", portal, iscsiDiscoveryTimeout, strings.TrimSpace(string(out)))
 	}
@@ -414,6 +454,76 @@ func iscsiSendTargets(ctx context.Context, portal, iface string) error {
 		return fmt.Errorf("iscsiadm discovery %s: %w (%s)", portal, err, strings.TrimSpace(string(out)))
 	}
 	return nil
+}
+
+// iscsiRecord is a node record: a target at a portal (address:port), for every iface.
+type iscsiRecord struct{ portal, target string }
+
+// iscsiNodeRecords lists the node's records ("address:port,tpgt target" per line).
+func iscsiNodeRecords(ctx context.Context) ([]iscsiRecord, error) {
+	out, err := iscsiadm(ctx, "-m", "node").CombinedOutput()
+	if exitCode(err) == 21 { // no records
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("iscsiadm -m node: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+	var recs []iscsiRecord
+	for _, line := range strings.Split(string(out), "\n") {
+		f := strings.Fields(line)
+		if len(f) != 2 {
+			continue
+		}
+		portal := f[0]
+		if i := strings.LastIndex(portal, ","); i > 0 {
+			portal = portal[:i]
+		}
+		if r := (iscsiRecord{portal, f[1]}); !slices.Contains(recs, r) {
+			recs = append(recs, r)
+		}
+	}
+	return recs, nil
+}
+
+func iscsiDeleteRecord(ctx context.Context, r iscsiRecord) {
+	if out, err := iscsiadm(ctx, "-m", "node", "-T", r.target, "-p", r.portal, "-o", "delete").CombinedOutput(); err != nil {
+		log.Printf("iscsiadm delete the record of %s at %s: %v (%s)", r.target, r.portal, err, strings.TrimSpace(string(out)))
+	}
+}
+
+// csiTargetPrefix starts the names of the targets the appliance makes for CSI volumes
+// (internal/server: "iqn.2026-11.io.velocor:" + the export's name, csi-<volume ID>-...).
+const csiTargetPrefix = "iqn.2026-11.io.velocor:csi-"
+
+// PruneISCSIRecords deletes the node records of Velocor CSI targets the node has no session
+// with: the ones discoveries left before they cleaned up after themselves. Run when the node
+// plugin starts, before it serves: no stage is between its discovery and its login then, and a
+// later stage discovers again.
+func (m *LinuxMounter) PruneISCSIRecords(ctx context.Context) {
+	sessions, err := listISCSISessions(ctx)
+	if err != nil {
+		log.Printf("iSCSI node records not pruned: %v", err)
+		return
+	}
+	recs, err := iscsiNodeRecords(ctx)
+	if err != nil {
+		if !errors.Is(err, exec.ErrNotFound) && exitCode(err) != 127 { // no iscsiadm: an NVMe-only node
+			log.Printf("iSCSI node records not pruned: %v", err)
+		}
+		return
+	}
+	n := 0
+	for _, r := range recs {
+		if !strings.HasPrefix(r.target, csiTargetPrefix) ||
+			slices.ContainsFunc(sessions, func(s iscsiSession) bool { return s.Target == r.target }) {
+			continue
+		}
+		iscsiDeleteRecord(ctx, r)
+		n++
+	}
+	if n > 0 {
+		log.Printf("deleted %d iSCSI node records of Velocor targets this node has no session with", n)
+	}
 }
 
 // iscsiSetAuth writes the node record's CHAP settings (under the portal's lock, like every

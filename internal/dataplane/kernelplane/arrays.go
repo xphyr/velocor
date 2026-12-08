@@ -77,19 +77,26 @@ func (p *Plane) arrayOf(name string, st *kernel.ArrayStatus) dataplane.Array {
 			WriteFailed: m.Has("write_error") || m.Has("want_replacement")}
 		a.Discovered++
 		if st.SyncAction == "recover" && !m.Has("in_sync") {
-			pct := uint32(0)
-			if st.SyncTotal > 0 {
-				pct = uint32(st.SyncDone * 100 / st.SyncTotal)
-			}
-			a.Rebuild = &dataplane.Rebuild{Target: a.Members[m.Slot].Name, Percent: pct}
+			a.Rebuild = &dataplane.Rebuild{Target: a.Members[m.Slot].Name, Percent: syncPercent(st)}
 		}
 	}
-	if a.Rebuild == nil {
+	if st.SyncAction == "resync" {
+		a.Resync = &dataplane.Resync{Percent: syncPercent(st)}
+	}
+	if a.Rebuild == nil && a.Resync == nil {
 		a.GrowableBytes = growable(st)
 	}
 	a.Scrub = p.scrubOf(name, st)
 	a.UnreadableBytes = unreadableOf(st).sectors * 512
 	return a
+}
+
+// syncPercent is how far md's running sync (rebuild, resync) is.
+func syncPercent(st *kernel.ArrayStatus) uint32 {
+	if st.SyncTotal == 0 {
+		return 0
+	}
+	return uint32(min(st.SyncDone*100/st.SyncTotal, 100))
 }
 
 // waitingArray describes an incomplete array from its members' metadata, members in their

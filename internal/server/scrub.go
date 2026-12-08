@@ -68,6 +68,8 @@ func scrubEligible(pool *store.Pool, rb *dataplane.Array) string {
 		return fmt.Sprintf("it is degraded (%d of %d members)", rb.Operational, rb.Slots)
 	case rb.Rebuild != nil:
 		return "it is rebuilding"
+	case rb.Resync != nil:
+		return "it is resyncing its copies"
 	case pool.HealthStatus != store.HealthStatusOnline:
 		return fmt.Sprintf("it is %s", pool.HealthStatus)
 	}

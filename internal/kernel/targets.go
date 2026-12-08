@@ -410,11 +410,22 @@ func (p *Plane) EnsureISCSIExport(e ISCSIExport) error {
 			return fmt.Errorf("portal %s: %w", pt, err)
 		}
 	}
+	removed := false
 	for _, pt := range dirNames(filepath.Join(tpg, "np")) {
 		if !slices.Contains(e.Portals, pt) {
 			if err := os.Remove(filepath.Join(tpg, "np", pt)); err != nil {
 				return err
 			}
+			removed = true
+		}
+	}
+	// A portal taken away stops new logins only: LIO keeps the sessions that came in through it,
+	// and doesn't say which those are. Disabling the target ends all its sessions (enabled again
+	// below); hosts log in again within seconds, through the portals left. nvmet does the same
+	// for a port taken away (it ends the subsystem's controllers there).
+	if removed && readAttr(filepath.Join(tpg, "enable")) == "1" {
+		if err := writeAttr(filepath.Join(tpg, "enable"), "0"); err != nil {
+			return fmt.Errorf("end the sessions of %s: %w", e.IQN, err)
 		}
 	}
 	lun := filepath.Join(tpg, "lun", "lun_0")

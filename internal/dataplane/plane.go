@@ -205,6 +205,10 @@ type Array struct {
 	Members []ArrayMember
 	// Rebuild is the rebuild in progress, if any.
 	Rebuild *Rebuild
+	// Resync is md bringing the copies into agreement where they may differ: the regions being
+	// written when the appliance last stopped uncleanly (its write-intent bitmap's), or all of a
+	// new array. The array serves I/O meanwhile. nil when none runs.
+	Resync *Resync
 	// Scrub is the running or last scrub since the array was assembled.
 	Scrub *Scrub
 	// UnreadableBytes is how much of the array no member can supply: bad blocks recorded on
@@ -255,6 +259,11 @@ type ArrayMember struct {
 type Rebuild struct {
 	Target  string // the member being rebuilt
 	Percent uint32
+}
+
+// Resync is an array's resync in progress (Array.Resync).
+type Resync struct {
+	Percent uint32 // how far md is through the array (it skips regions its bitmap has clean)
 }
 
 // Scrub states.

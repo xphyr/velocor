@@ -23,7 +23,7 @@ under KVM (no root needed; CI runs this and publishes no images unless it passes
 |---|---|
 | Volumes | lifecycle, resize, snapshots, clones, exact allocated/changed blocks, a full pool's ENOSPC |
 | Group snapshots | one point in time under dependent writes to two volumes; a reconciler pass in between |
-| Exports | allowed and refused hosts, open and closed again, several per volume, several at once, connections listed |
+| Exports | allowed and refused hosts, open and closed again, several per volume, several at once, connections listed, a portal taken away ends its connections |
 | Arrays | rebuild onto a replacement, scrub, RAID10, a reboot (complete, degraded, a member missing), pool import |
 | Bad sectors | an unreadable last copy fails that read only; what it held is named |
 | Metadata | the thin pool's grown; a metadata snapshot left by a crash recovered |
@@ -41,7 +41,9 @@ under KVM (no root needed; CI runs this and publishes no images unless it passes
 - **Multipath (k3s node VM and the appliance VM, two SAN links):** iSCSI with dm-multipath and
   NVMe/TCP native multipath; one path cut, then the other, under writes; every path down for
   90 s and 3 minutes; online resize; raw block; four volumes at once; a node restart with one
-  path down; a node without multipathd. The links are QEMU UDP socket netdevs between the two
+  path down; a node without multipathd; a path down at attach added when it comes back; a
+  portal taken away from an export; a single iSCSI session through a 150 s outage; planned
+  reboots and hard resets of the appliance (exports ended at shutdown, arrays clean or resynced). The links are QEMU UDP socket netdevs between the two
   VMs (no privileges needed), and QMP `set_link` cuts one.
 - **Performance:** [performance.md](performance.md).
 

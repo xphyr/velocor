@@ -54,6 +54,7 @@ spec:
             - --mode=node
             - --endpoint=unix:///csi/csi.sock
             - --driver-name={{ .Values.driverName }}
+            - --kubelet-dir={{ .Values.node.kubeletDir }}
           {{- if .Values.chap.enabled }}
           envFrom:
             - secretRef:
