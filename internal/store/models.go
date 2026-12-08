@@ -40,7 +40,11 @@ const (
 // PoolMember is one RAID slot of a pool. DiskID is the disk in the slot, or for an empty
 // (FAILED/MISSING) slot the disk that was there, if known.
 type PoolMember struct {
-	Slot           int         `json:"slot"`
+	// Slot numbers the pool's slots, across all its arrays (the first array's first).
+	Slot int `json:"slot"`
+	// Array is which of the pool's arrays the slot is in (PoolArrays): 0, the first, unless
+	// arrays were added (L-7). Its slot within that array is its place among the array's.
+	Array          int         `json:"array,omitempty"`
 	DiskID         string      `json:"disk_id,omitempty"`
 	State          MemberState `json:"state"`
 	RebuildPercent uint32      `json:"rebuild_percent,omitempty"`
@@ -225,6 +229,9 @@ type ScrubRecord struct {
 	UpdatedAt time.Time `json:"updated_at"`
 	// FinishedAt is when the run completed, failed or was stopped.
 	FinishedAt time.Time `json:"finished_at,omitzero"`
+	// Array is which of the pool's arrays the run is at (store.PoolArrays): a run checks them
+	// one after the other (L-7). Progress is the current array's.
+	Array int `json:"array,omitempty"`
 	// Progress, in blocks of the members' data area.
 	OffsetBlocks uint64 `json:"offset_blocks"`
 	TotalBlocks  uint64 `json:"total_blocks"`
@@ -515,12 +522,16 @@ type Pool struct {
 	StripSizeKB    uint32      `json:"strip_size_kb"`
 	ChunkSizeBytes uint32      `json:"chunk_size_bytes"`
 	ArrayName      string      `json:"array_name"`
-	Device         string      `json:"device"`
-	ThinPoolUUID   string      `json:"thin_pool_uuid"`
-	ThinPoolName   string      `json:"thin_pool_name"`
-	TotalBytes     uint64      `json:"total_bytes"`
-	FreeBytes      uint64      `json:"free_bytes"`
-	AllocatedBytes uint64      `json:"allocated_bytes"`
+	// MoreArrays are the arrays added to the pool after its first (docs/review-history.md L-7),
+	// in the order they were added: each is another PV of the pool's volume group, of the same
+	// RAID level, and the pool needs every one of them to run.
+	MoreArrays     []string `json:"more_arrays,omitempty"`
+	Device         string   `json:"device"`
+	ThinPoolUUID   string   `json:"thin_pool_uuid"`
+	ThinPoolName   string   `json:"thin_pool_name"`
+	TotalBytes     uint64   `json:"total_bytes"`
+	FreeBytes      uint64   `json:"free_bytes"`
+	AllocatedBytes uint64   `json:"allocated_bytes"`
 	// Space accounting (P0-2), maintained by the reconciler: CommittedBytes is every volume's
 	// full size plus what snapshots hold; AvailableBytes is how much more the pool accepts.
 	SpacePolicy    SpacePolicy `json:"space_policy"`

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -125,9 +126,37 @@ func (p *Plane) GrowPoolMetadata(ctx context.Context, vg, thin string, sizeBytes
 // MaxMetadataSize is LVM's limit for a thin pool's metadata (15.81 GiB).
 const MaxMetadataSize = 16188 << 20
 
-// RemovePool removes the volume group (with every LV in it) and the PV label.
-func (p *Plane) RemovePool(ctx context.Context, vg, device string) error {
+// RemovePool removes the volume group (with every LV in it) and its PVs' labels.
+func (p *Plane) RemovePool(ctx context.Context, vg string, devices ...string) error {
 	if _, err := p.lvm(ctx, "vgremove", "--quiet", "--force", vg); err != nil {
+		return err
+	}
+	var errs []error
+	for _, d := range devices {
+		if _, err := p.lvm(ctx, "pvremove", "--quiet", "--force", d); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// ExtendPool adds the array device to the volume group as another PV (docs/review-history.md
+// L-7); the thin pool grows onto it with ExtendThinPool. On failure it leaves no PV label behind.
+func (p *Plane) ExtendPool(ctx context.Context, vg, device string) (err error) {
+	if _, err := p.lvm(ctx, "pvcreate", "--quiet", "--yes", device); err != nil {
+		return err
+	}
+	if _, err = p.lvm(ctx, "vgextend", "--quiet", vg, device); err != nil {
+		if _, e := p.lvm(context.WithoutCancel(ctx), "pvremove", "--quiet", "--force", device); e != nil {
+			err = errors.Join(err, fmt.Errorf("clean up: %w", e))
+		}
+	}
+	return err
+}
+
+// ReducePool takes an unused PV out of the volume group and removes its label: undoes ExtendPool.
+func (p *Plane) ReducePool(ctx context.Context, vg, device string) error {
+	if _, err := p.lvm(ctx, "vgreduce", "--quiet", vg, device); err != nil {
 		return err
 	}
 	_, err := p.lvm(ctx, "pvremove", "--quiet", "--force", device)
@@ -283,13 +312,17 @@ type VG struct {
 	Name, UUID string
 	Size, Free uint64
 	ExtentSize uint64
-	PV         string // the (single) physical volume's device
+	PV         string   // the first physical volume's device (the one the pool was created on)
+	PVs        []string // every physical volume's device that is present, in LVM's order
+	// MissingPVs counts PVs the group has whose device isn't there: none of its LVs should be
+	// activated then (an array of a pool spanning several isn't assembled).
+	MissingPVs int
 }
 
 // ListVGs lists the volume groups on md arrays.
 func (p *Plane) ListVGs(ctx context.Context) ([]VG, error) {
 	out, err := p.lvm(ctx, "vgs", "--reportformat", "json", "--units", "b", "--nosuffix",
-		"-o", "vg_name,vg_uuid,vg_size,vg_free,vg_extent_size,pv_name")
+		"-o", "vg_name,vg_uuid,vg_size,vg_free,vg_extent_size,vg_missing_pv_count,pv_name")
 	if err != nil {
 		return nil, err
 	}
@@ -305,13 +338,31 @@ func parseVGs(out []byte) ([]VG, error) {
 	if err := json.Unmarshal(out, &rep); err != nil {
 		return nil, fmt.Errorf("vgs report: %w", err)
 	}
+	// One row per PV: a group on several arrays has a row for each.
 	var vgs []VG
 	for _, r := range rep.Report {
 		for _, m := range r.VG {
-			vg := VG{Name: m["vg_name"], UUID: m["vg_uuid"], PV: m["pv_name"]}
+			pv := m["pv_name"]
+			if !strings.HasPrefix(pv, "/") {
+				pv = "" // "[unknown]": a missing PV
+			}
+			if i := slices.IndexFunc(vgs, func(v VG) bool { return v.UUID == m["vg_uuid"] }); i >= 0 {
+				if pv != "" {
+					vgs[i].PVs = append(vgs[i].PVs, pv)
+					if vgs[i].PV == "" {
+						vgs[i].PV = pv
+					}
+				}
+				continue
+			}
+			vg := VG{Name: m["vg_name"], UUID: m["vg_uuid"], PV: pv}
+			if pv != "" {
+				vg.PVs = []string{pv}
+			}
 			vg.Size, _ = strconv.ParseUint(m["vg_size"], 10, 64)
 			vg.Free, _ = strconv.ParseUint(m["vg_free"], 10, 64)
 			vg.ExtentSize, _ = strconv.ParseUint(m["vg_extent_size"], 10, 64)
+			vg.MissingPVs, _ = strconv.Atoi(m["vg_missing_pv_count"])
 			vgs = append(vgs, vg)
 		}
 	}

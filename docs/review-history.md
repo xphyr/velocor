@@ -139,6 +139,16 @@ How things are tested: [testing.md](testing.md).
 
 ## Hardening (P2)
 
+- **A-1. API audit log.** Nothing recorded who changed what. velod now keeps an audit log in its
+  own file (`audit.db`, beside the database, so a database restore doesn't roll it back and
+  backups don't carry it): every API request that changes something, every sign-in attempt
+  (including failed ones) and every database download, with the caller (user or
+  `token:<name>`), role, client address, route, request body with secrets replaced, status,
+  result (ok, denied, failed), error and the ID of the object created. Reads aren't recorded, nor
+  requests without valid credentials (sign-ins excepted). Kept a year, at most 100 000 entries.
+  `GET /api/v1/audit` (admins; filters by time, actor, result, text), veloctl `audit`, the
+  Audit page in the UI; each entry is also logged. `TestAuditLogRecordsChangesAndSignIns`, the
+  `internal/audit` tests.
 - **V-1. Stale member states of a pool whose array was gone.** With none of its disks there the
   data plane lists no array, and the members kept the states last read from it (ACTIVE) beside an
   UNAVAILABLE pool. Slots whose disk is absent now read MISSING; they come back with the disks.
@@ -300,6 +310,22 @@ How things are tested: [testing.md](testing.md).
   share of the group a new pool would get, online; a retry finishes the thin pool if that step
   failed. RAID1 only; adding disks is L-7 (rest). `TestPoolGrowsOntoLargerDisks` (root, loop
   devices), `TestGrowPool`.
+- **L-7 (rest). Adding disks to a pool.** `POST /api/v1/pools/{id}/arrays {disk_ids}` (veloctl
+  `pool add-disks`, Add disks in the UI) builds another array of the pool's RAID level from the
+  disks, adds it to the pool's volume group and grows the thin pool onto it, online; a failed
+  step is undone. A pool is a list of arrays (`array_name` plus `more_arrays`; each member says
+  its `array`; slots run across the pool), so a pool of RAID1 arrays stripes its new space over
+  mirrors as a RAID10 does, and parity levels (L-3) will fit the same way. The pool needs every
+  array: with one missing its volume group isn't activated and the pool waits UNAVAILABLE.
+  Everything else works per array: health, replace and rebuild (into the failed disk's own
+  array), start-degraded, grow, bad-block mapping to volumes (extents on the array's PV only),
+  scrub (one run checks the arrays in turn), delete, metadata copies and import (all arrays
+  found by pool ID). Refused while an array is degraded or rebuilding. Arrays can't be removed;
+  in-place reshape isn't offered. Server tests (`TestAddArrayToPool`, `TestPoolWithAnArrayMissing`,
+  `TestScrubGoesThroughEveryArray`, `TestImportPoolOfTwoArrays`), store tests, and the root test
+  `TestPoolOfTwoArrays` (data beyond the first array's size; with the second array's disks gone the
+  pool stays down, then comes back with them). That test found Settle failing on the volumes of a
+  group still waiting for an array; fixed.
 
 ## Build, packaging and CI (B)
 

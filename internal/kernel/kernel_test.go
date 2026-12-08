@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -346,8 +347,19 @@ func TestParseExamineScan(t *testing.T) {
 
 func TestParseVGsAndTags(t *testing.T) {
 	vgs, err := parseVGs([]byte(`{"report":[{"vg":[{"vg_name":"lvs_pool-k2probe","vg_uuid":"PpWRHu-d9k3-IyXe-nLaa-Wb3D-vdR9-9qS1Ne","vg_size":"310378496","vg_free":"197132288","vg_extent_size":"4194304","pv_name":"/dev/md127"}]}],"log":[]}`))
-	if err != nil || len(vgs) != 1 || vgs[0] != (VG{Name: "lvs_pool-k2probe", UUID: "PpWRHu-d9k3-IyXe-nLaa-Wb3D-vdR9-9qS1Ne", Size: 310378496, Free: 197132288, ExtentSize: 4194304, PV: "/dev/md127"}) {
+	if err != nil || len(vgs) != 1 || !reflect.DeepEqual(vgs[0], VG{Name: "lvs_pool-k2probe", UUID: "PpWRHu-d9k3-IyXe-nLaa-Wb3D-vdR9-9qS1Ne",
+		Size: 310378496, Free: 197132288, ExtentSize: 4194304, PV: "/dev/md127", PVs: []string{"/dev/md127"}}) {
 		t.Fatalf("vgs %+v %v", vgs, err)
+	}
+	// A group on two arrays has a row per PV (L-7); with one array missing, its row says "[unknown]".
+	vgs, err = parseVGs([]byte(`{"report":[{"vg":[` +
+		`{"vg_name":"lvs_p","vg_uuid":"U1","vg_size":"600","vg_free":"100","vg_extent_size":"4","vg_missing_pv_count":"1","pv_name":"/dev/md127"},` +
+		`{"vg_name":"lvs_p","vg_uuid":"U1","vg_size":"600","vg_free":"100","vg_extent_size":"4","vg_missing_pv_count":"1","pv_name":"[unknown]"},` +
+		`{"vg_name":"lvs_q","vg_uuid":"U2","vg_size":"300","vg_free":"0","vg_extent_size":"4","vg_missing_pv_count":"0","pv_name":"/dev/md125"},` +
+		`{"vg_name":"lvs_q","vg_uuid":"U2","vg_size":"300","vg_free":"0","vg_extent_size":"4","vg_missing_pv_count":"0","pv_name":"/dev/md124"}]}],"log":[]}`))
+	if err != nil || len(vgs) != 2 || vgs[0].MissingPVs != 1 || !slices.Equal(vgs[0].PVs, []string{"/dev/md127"}) ||
+		vgs[1].PV != "/dev/md125" || !slices.Equal(vgs[1].PVs, []string{"/dev/md125", "/dev/md124"}) || vgs[1].MissingPVs != 0 {
+		t.Fatalf("multi-PV vgs %+v %v", vgs, err)
 	}
 	lvs, err := parseLVs([]byte(`{"report":[{"lv":[{"lv_name":"snap-1","vg_name":"v","lv_uuid":"u","lv_attr":"Vwi---tz-k","lv_size":"67108864","pool_lv":"thin","origin":"vol-1","thin_id":"2","segtype":"thin","lv_skip_activation":"skip activation","lv_tags":"velocor.uuid.1111,velocor.snapshot"}]}]}`))
 	if err != nil || len(lvs) != 1 || !slices.Equal(lvs[0].Tags, []string{"velocor.uuid.1111", "velocor.snapshot"}) || lvs[0].ThinID != 2 || !lvs[0].SkipActivation {

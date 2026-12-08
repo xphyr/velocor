@@ -255,6 +255,27 @@ func TestPoolReplaceStartDegradedReleaseAndRebuildCommands(t *testing.T) {
 		t.Fatalf("m2 not released: %+v", d)
 	}
 
+	// More disks: another mirror in the pool.
+	for _, id := range []string{"m4", "m5"} {
+		if err := f.run(t, "disk", "claim", id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.run(t, "pool", "add-disks", pool.ID); err == nil {
+		t.Fatal("add-disks without --disks must fail")
+	}
+	if err := f.run(t, "pool", "add-disks", pool.ID, "--disks", "m4,m5"); err != nil {
+		t.Fatal(err)
+	}
+	if p, _ := f.st.GetPool(pool.ID); len(p.MoreArrays) != 1 || len(p.Members) != 4 || p.Members[3].Array != 1 {
+		t.Fatalf("after add-disks: %+v %+v", p.MoreArrays, p.Members)
+	}
+	for _, args := range [][]string{{"pool", "get", pool.ID}, {"pool", "scrub", pool.ID, "--start"}} {
+		if err := f.run(t, args...); err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+	}
+
 	// The rebuild speed limit.
 	if err := f.run(t, "system", "rebuild", "--max-mb-per-sec", "250"); err != nil {
 		t.Fatal(err)

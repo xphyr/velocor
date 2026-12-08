@@ -264,6 +264,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/pools/{id}/replace", s.withAuth(store.RoleAdmin, s.handleReplacePoolDisk))
 	s.mux.HandleFunc("POST /api/v1/pools/{id}/start-degraded", s.withAuth(store.RoleAdmin, s.handleStartPoolDegraded))
 	s.mux.HandleFunc("POST /api/v1/pools/{id}/grow", s.withAuth(store.RoleAdmin, s.handleGrowPool))
+	s.mux.HandleFunc("POST /api/v1/pools/{id}/arrays", s.withAuth(store.RoleAdmin, s.handleAddPoolArray))
 	s.mux.HandleFunc("GET /api/v1/pools/{id}/scrub", s.withAuth(store.RoleReadOnly, s.handleGetPoolScrub))
 	s.mux.HandleFunc("POST /api/v1/pools/{id}/scrub", s.withAuth(store.RoleAdmin, s.handleStartPoolScrub))
 	s.mux.HandleFunc("DELETE /api/v1/pools/{id}/scrub", s.withAuth(store.RoleAdmin, s.handleStopPoolScrub))

@@ -41,10 +41,12 @@ func (r *Reconciler) relinkMovedMembers(ctx context.Context, p *pass, discovered
 		diskByID[d.ID] = d
 	}
 
-	// Pools with a member whose disk is gone (or, for NVMe, may be another drive now), and no
-	// running array.
+	// Pools' arrays with a member whose disk is gone (or, for NVMe, may be another drive now),
+	// and that aren't running. A pool may span several arrays (L-7): each is looked at alone.
 	type gone struct {
 		pool    *store.Pool
+		array   string
+		base    int           // the pool slot of the array's first
 		members []*store.Disk // the gone disks' records
 		staying []*store.Disk // members still there
 		slotIDs []*store.Disk // staying NVMe members: their slot may hold another drive now
@@ -55,36 +57,38 @@ func (r *Reconciler) relinkMovedMembers(ctx context.Context, p *pass, discovered
 		if pool.HealthStatus == store.HealthStatusReconciling && pool.ThinPoolUUID == "" {
 			continue // being created
 		}
-		var g gone
-		for _, m := range store.PoolMembers(pool) {
-			d := diskByID[m.DiskID]
-			if d == nil || m.State == store.MemberStateRebuilding {
+		for k, name := range store.PoolArrays(pool) {
+			local, base := store.ArrayMembers(store.PoolMembers(pool), k)
+			g := gone{pool: pool, array: name, base: base}
+			for _, m := range local {
+				d := diskByID[m.DiskID]
+				if d == nil || m.State == store.MemberStateRebuilding {
+					continue
+				}
+				switch {
+				case present[d.ID]:
+					g.staying = append(g.staying, d)
+					if d.Type == store.DiskTypeNVMe {
+						g.slotIDs = append(g.slotIDs, d)
+					}
+				case d.Type == store.DiskTypeSSD || d.Type == store.DiskTypeNVMe:
+					g.members = append(g.members, d)
+				}
+			}
+			if len(g.members) == 0 && len(g.slotIDs) == 0 {
 				continue
 			}
-			switch {
-			case present[d.ID]:
-				g.staying = append(g.staying, d)
-				if d.Type == store.DiskTypeNVMe {
-					g.slotIDs = append(g.slotIDs, d)
+			if raids == nil {
+				if raids, err = r.dp.Arrays(ctx); err != nil {
+					p.errs = append(p.errs, fmt.Sprintf("list arrays: %v", err))
+					return false
 				}
-			case d.Type == store.DiskTypeSSD || d.Type == store.DiskTypeNVMe:
-				g.members = append(g.members, d)
 			}
-		}
-		if len(g.members) == 0 && len(g.slotIDs) == 0 {
-			continue
-		}
-		if raids == nil {
-			if raids, err = r.dp.Arrays(ctx); err != nil {
-				p.errs = append(p.errs, fmt.Sprintf("list arrays: %v", err))
-				return false
+			if i := slices.IndexFunc(raids, func(rb dataplane.Array) bool { return rb.Name == name }); i >= 0 && strings.EqualFold(raids[i].State, "online") {
+				continue // running: a member that left it is a failure, handled elsewhere
 			}
+			todo = append(todo, g)
 		}
-		if i := slices.IndexFunc(raids, func(rb dataplane.Array) bool { return rb.Name == pool.ArrayName }); i >= 0 && strings.EqualFold(raids[i].State, "online") {
-			continue // running: a member that left it is a failure, handled elsewhere
-		}
-		g.pool = pool
-		todo = append(todo, g)
 	}
 	if len(todo) == 0 {
 		return false
@@ -120,7 +124,7 @@ func (r *Reconciler) relinkMovedMembers(ctx context.Context, p *pass, discovered
 
 	relinked := false
 	for _, g := range todo {
-		i := slices.IndexFunc(arrays, func(a dataplane.DiskArray) bool { return a.Name == g.pool.ArrayName })
+		i := slices.IndexFunc(arrays, func(a dataplane.DiskArray) bool { return a.Name == g.array })
 		if i < 0 {
 			continue // nothing came back (yet): the pool stays UNAVAILABLE
 		}
@@ -133,11 +137,12 @@ func (r *Reconciler) relinkMovedMembers(ctx context.Context, p *pass, discovered
 				g.members = append(g.members, d)
 			}
 		}
-		// A slot's gone disk is replaced by the unclaimed disk that now holds the slot.
+		// A slot's gone disk is replaced by the unclaimed disk that now holds the slot (the
+		// array metadata's slot: the pool's minus the array's base).
 		goneBySlot := map[int]*store.Disk{}
 		for _, m := range store.PoolMembers(g.pool) {
 			if d := diskByID[m.DiskID]; d != nil && slices.Contains(g.members, d) {
-				goneBySlot[m.Slot] = d
+				goneBySlot[m.Slot-g.base] = d
 			}
 		}
 		for _, m := range a.Members {
@@ -153,7 +158,7 @@ func (r *Reconciler) relinkMovedMembers(ctx context.Context, p *pass, discovered
 			relinked = true
 			p.repaired++
 			r.logger.Warn("pool member came back under a new disk ID; relinked",
-				"pool", g.pool.Name, "old_disk", old.ID, "new_disk", m.Disk.ID, "slot", m.Slot, "serial", m.Disk.SerialNumber)
+				"pool", g.pool.Name, "array", g.array, "old_disk", old.ID, "new_disk", m.Disk.ID, "slot", g.base+m.Slot, "serial", m.Disk.SerialNumber)
 		}
 	}
 	return relinked

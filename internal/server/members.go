@@ -22,17 +22,22 @@ func redundant(level store.RaidLevel) bool {
 	return strings.EqualFold(string(level), string(store.RaidLevel1)) || strings.EqualFold(string(level), string(store.RaidLevel10))
 }
 
-// poolRaid returns the data plane's view of the pool's array and of all arrays.
-func (s *Server) poolRaid(ctx context.Context, pool *store.Pool) (*dataplane.Array, []dataplane.Array, error) {
+// poolRaids returns the data plane's view of each of the pool's arrays (PoolArrays order) and
+// of all arrays; an error names the first of the pool's arrays that isn't assembled.
+func (s *Server) poolRaids(ctx context.Context, pool *store.Pool) ([]*dataplane.Array, []dataplane.Array, error) {
 	raids, err := s.dp.Arrays(ctx)
 	if err != nil {
 		return nil, nil, fmt.Errorf("list arrays: %w", err)
 	}
-	i := slices.IndexFunc(raids, func(rb dataplane.Array) bool { return rb.Name == pool.ArrayName })
-	if i < 0 {
-		return nil, raids, fmt.Errorf("%w: RAID %s of pool %s is not assembled", store.ErrInvalidArgument, pool.ArrayName, pool.ID)
+	var out []*dataplane.Array
+	for _, name := range store.PoolArrays(pool) {
+		i := slices.IndexFunc(raids, func(rb dataplane.Array) bool { return rb.Name == name })
+		if i < 0 {
+			return nil, raids, fmt.Errorf("%w: RAID %s of pool %s is not assembled", store.ErrInvalidArgument, name, pool.ID)
+		}
+		out = append(out, &raids[i])
 	}
-	return &raids[i], raids, nil
+	return out, raids, nil
 }
 
 func memberOf(raids []dataplane.Array, handle string) string {
@@ -84,11 +89,37 @@ func (s *Server) handleReplacePoolDisk(w http.ResponseWriter, r *http.Request) {
 		writeError(w, fmt.Errorf("%w: pool %s is %s, which has no redundancy to rebuild a disk from", store.ErrInvalidArgument, pool.ID, pool.RaidLevel))
 		return
 	}
-	rb, raids, err := s.poolRaid(ctx, pool)
+	rbs, raids, err := s.poolRaids(ctx, pool)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
+	members := store.PoolMembers(pool)
+	// Which of the pool's arrays (L-7): the old disk's, else the first with an empty slot.
+	k := -1
+	if req.OldDiskID != "" {
+		i := slices.IndexFunc(members, func(m store.PoolMember) bool { return m.DiskID == req.OldDiskID })
+		if i < 0 {
+			writeError(w, fmt.Errorf("%w: disk %s is not in a slot of pool %s", store.ErrNotFound, req.OldDiskID, pool.ID))
+			return
+		}
+		k = members[i].Array
+	} else if req.NewDiskID != "" {
+		if i := slices.IndexFunc(members, func(m store.PoolMember) bool { return m.DiskID == req.NewDiskID }); i >= 0 {
+			k = members[i].Array // the slot's own disk, put back
+		}
+	}
+	if k < 0 {
+		k = slices.IndexFunc(rbs, func(rb *dataplane.Array) bool {
+			return slices.ContainsFunc(rb.Members, func(b dataplane.ArrayMember) bool { return b.Name == "" })
+		})
+		k = max(k, 0)
+	}
+	if k >= len(rbs) {
+		writeError(w, fmt.Errorf("%w: pool %s records a slot in array %d, which it doesn't have", store.ErrInvalidArgument, pool.ID, k))
+		return
+	}
+	rb := rbs[k]
 	switch {
 	case !strings.EqualFold(rb.State, "online"):
 		writeError(w, fmt.Errorf("%w: RAID %s is %s; a disk can only be replaced in a running pool (start it degraded first if it is waiting for a missing disk)",
@@ -99,20 +130,16 @@ func (s *Server) handleReplacePoolDisk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	members := store.PoolMembers(pool)
-	if len(members) != len(rb.Members) {
-		writeError(w, fmt.Errorf("%w: pool %s records %d slots but RAID %s has %d; wait for the reconciler", store.ErrInvalidArgument, pool.ID, len(members), rb.Name, len(rb.Members)))
+	local, base := store.ArrayMembers(members, k)
+	if len(local) != len(rb.Members) {
+		writeError(w, fmt.Errorf("%w: pool %s records %d slots in RAID %s but it has %d; wait for the reconciler", store.ErrInvalidArgument, pool.ID, len(local), rb.Name, len(rb.Members)))
 		return
 	}
-	var slot int
+	var slot int // the pool's
 	removeHandle := ""
 	if req.OldDiskID != "" {
 		slot = slices.IndexFunc(members, func(m store.PoolMember) bool { return m.DiskID == req.OldDiskID })
-		if slot < 0 {
-			writeError(w, fmt.Errorf("%w: disk %s is not in a slot of pool %s", store.ErrNotFound, req.OldDiskID, pool.ID))
-			return
-		}
-		if b := rb.Members[slot]; b.Name != "" && b.Configured {
+		if b := rb.Members[slot-base]; b.Name != "" && b.Configured {
 			if !req.AllowDegraded {
 				writeError(w, fmt.Errorf("%w: disk %s is working; replacing it removes the pool's redundancy until the rebuild completes (pass allow_degraded=true)", store.ErrInvalidArgument, req.OldDiskID))
 				return
@@ -129,6 +156,7 @@ func (s *Server) handleReplacePoolDisk(w http.ResponseWriter, r *http.Request) {
 			writeError(w, fmt.Errorf("%w: pool %s has no failed or missing disk; name old_disk_id to replace a working one", store.ErrInvalidArgument, pool.ID))
 			return
 		}
+		slot += base
 	}
 
 	newDisk, err := s.store.GetDisk(req.NewDiskID)
@@ -145,7 +173,9 @@ func (s *Server) handleReplacePoolDisk(w http.ResponseWriter, r *http.Request) {
 			writeError(w, fmt.Errorf("%w: disk %s belongs to pool %s but holds none of its slots; release it first", store.ErrInUse, newDisk.ID, pool.ID))
 		case req.OldDiskID != "" && req.OldDiskID != newDisk.ID:
 			writeError(w, fmt.Errorf("%w: disk %s holds slot %d of pool %s, not %s's", store.ErrInvalidArgument, newDisk.ID, own, pool.ID, req.OldDiskID))
-		case rb.Members[own].Name != "":
+		case members[own].Array != k || own-base >= len(rb.Members):
+			writeError(w, fmt.Errorf("%w: disk %s holds slot %d of pool %s, in another array", store.ErrInvalidArgument, newDisk.ID, own, pool.ID))
+		case rb.Members[own-base].Name != "":
 			writeError(w, fmt.Errorf("%w: disk %s is already in RAID %s", store.ErrInvalidArgument, newDisk.ID, rb.Name))
 		default:
 			s.putBack(w, r, pool, rb, raids, newDisk)
@@ -296,20 +326,34 @@ func (s *Server) handleStartPoolDegraded(w http.ResponseWriter, r *http.Request)
 		writeError(w, fmt.Errorf("%w: confirm must be the pool name (%q): the missing disk is dropped from the array; if it returns, Velocor leaves it out until you release or reuse it", store.ErrInvalidArgument, pool.Name))
 		return
 	}
-	rb, _, err := s.poolRaid(ctx, pool)
+	// Every array of the pool (L-7) that waits for a missing disk; the others must run.
+	raids, err := s.dp.Arrays(ctx)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	if !strings.EqualFold(rb.State, "configuring") {
-		writeError(w, fmt.Errorf("%w: RAID %s is %s, not waiting for a missing disk", store.ErrInvalidArgument, rb.Name, rb.State))
+	var waiting []string
+	for _, name := range store.PoolArrays(pool) {
+		i := slices.IndexFunc(raids, func(rb dataplane.Array) bool { return rb.Name == name })
+		switch {
+		case i < 0:
+			writeError(w, fmt.Errorf("%w: RAID %s of pool %s is not assembled: none of its disks is there", store.ErrInvalidArgument, name, pool.ID))
+			return
+		case strings.EqualFold(raids[i].State, "configuring"):
+			waiting = append(waiting, name)
+		}
+	}
+	if len(waiting) == 0 {
+		writeError(w, fmt.Errorf("%w: no RAID of pool %s is waiting for a missing disk", store.ErrInvalidArgument, pool.ID))
 		return
 	}
-	if err := s.dp.StartDegraded(ctx, rb.Name); err != nil {
-		writeError(w, fmt.Errorf("start RAID %s degraded: %w", rb.Name, err))
-		return
+	for _, name := range waiting {
+		if err := s.dp.StartDegraded(ctx, name); err != nil {
+			writeError(w, fmt.Errorf("start RAID %s degraded: %w", name, err))
+			return
+		}
+		s.logger.Warn("pool started degraded by operator", "pool", pool.ID, "raid", name)
 	}
-	s.logger.Warn("pool started degraded by operator", "pool", pool.ID, "raid", rb.Name)
 	s.reconcileNow(ctx)
 	if p, err := s.store.GetPool(pool.ID); err == nil {
 		pool = p
@@ -341,32 +385,39 @@ func (s *Server) handleGrowPool(w http.ResponseWriter, r *http.Request) {
 		writeError(w, fmt.Errorf("%w: pool %s has no thin pool yet", store.ErrInvalidArgument, pool.ID))
 		return
 	}
-	rb, _, err := s.poolRaid(ctx, pool)
+	rbs, _, err := s.poolRaids(ctx, pool)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	switch {
-	case !strings.EqualFold(rb.State, "online"):
-		writeError(w, fmt.Errorf("%w: RAID %s is %s", store.ErrInvalidArgument, rb.Name, rb.State))
-		return
-	case rb.Rebuild != nil:
-		writeError(w, fmt.Errorf("%w: RAID %s is rebuilding %s (%d%%); grow it when that is done", store.ErrInUse, rb.Name, rb.Rebuild.Target, rb.Rebuild.Percent))
-		return
-	case rb.Resync != nil:
-		writeError(w, fmt.Errorf("%w: RAID %s is resyncing its copies (%d%%); grow it when that is done", store.ErrInUse, rb.Name, rb.Resync.Percent))
-		return
-	case rb.Scrub != nil && rb.Scrub.State == dataplane.ScrubRunning:
-		writeError(w, fmt.Errorf("%w: RAID %s is being scrubbed; stop the scrub or wait for it", store.ErrInUse, rb.Name))
-		return
+	for _, rb := range rbs {
+		switch {
+		case !strings.EqualFold(rb.State, "online"):
+			writeError(w, fmt.Errorf("%w: RAID %s is %s", store.ErrInvalidArgument, rb.Name, rb.State))
+			return
+		case rb.Rebuild != nil:
+			writeError(w, fmt.Errorf("%w: RAID %s is rebuilding %s (%d%%); grow it when that is done", store.ErrInUse, rb.Name, rb.Rebuild.Target, rb.Rebuild.Percent))
+			return
+		case rb.Resync != nil:
+			writeError(w, fmt.Errorf("%w: RAID %s is resyncing its copies (%d%%); grow it when that is done", store.ErrInUse, rb.Name, rb.Resync.Percent))
+			return
+		case rb.Scrub != nil && rb.Scrub.State == dataplane.ScrubRunning:
+			writeError(w, fmt.Errorf("%w: RAID %s is being scrubbed; stop the scrub or wait for it", store.ErrInUse, rb.Name))
+			return
+		}
 	}
-	grewArray := rb.GrowableBytes
-	if grewArray > 0 {
+	// Each of the pool's arrays (L-7) whose disks all have room to spare.
+	var grewArray uint64
+	for _, rb := range rbs {
+		if rb.GrowableBytes == 0 {
+			continue
+		}
 		if err := s.dp.GrowArray(ctx, rb.Name); err != nil {
 			writeError(w, fmt.Errorf("grow RAID %s: %w", rb.Name, err))
 			return
 		}
-		s.logger.Warn("pool RAID grown by operator", "pool", pool.ID, "raid", rb.Name, "bytes", grewArray)
+		grewArray += rb.GrowableBytes
+		s.logger.Warn("pool RAID grown by operator", "pool", pool.ID, "raid", rb.Name, "bytes", rb.GrowableBytes)
 	}
 	added, err := s.dp.GrowThinPool(ctx, pool.ThinPoolUUID)
 	if err != nil {

@@ -85,6 +85,7 @@ type array struct {
 	pool              *pool
 	growable          uint64 // room its members have beyond what it uses (SetGrowable)
 	grown             uint64 // grown by GrowArray, not yet taken by the thin pool
+	extends           *pool  // the thin pool of another array it was added to (L-7)
 }
 
 type pool struct {
@@ -612,7 +613,7 @@ func (f *Fake) Devices(context.Context) ([]dataplane.Device, error) {
 			continue
 		}
 		out = append(out, dataplane.Device{Name: a.name, Product: "md array", SizeBytes: 1 << 40})
-		if a.pool == nil {
+		if a.pool == nil || !f.poolUp(a) {
 			continue
 		}
 		for _, v := range a.pool.sorted() {
@@ -1028,11 +1029,17 @@ func (f *Fake) ThinPools(_ context.Context, name, uuid string) ([]dataplane.Thin
 	defer done()
 	var out []dataplane.ThinPool
 	for _, a := range f.arrays {
-		if !a.running || a.pool == nil || name != "" && a.pool.name != name || uuid != "" && a.pool.uuid != uuid {
+		if a.pool == nil || !f.poolUp(a) || name != "" && a.pool.name != name || uuid != "" && a.pool.uuid != uuid {
 			continue
 		}
 		p := a.pool
-		out = append(out, dataplane.ThinPool{UUID: p.uuid, Name: p.name, Array: a.name, ChunkBytes: ChunkBytes,
+		arrays := []string{a.name}
+		for _, b := range f.arrays {
+			if b.extends == p {
+				arrays = append(arrays, b.name)
+			}
+		}
+		out = append(out, dataplane.ThinPool{UUID: p.uuid, Name: p.name, Array: a.name, Arrays: arrays, ChunkBytes: ChunkBytes,
 			TotalBytes: p.chunks * ChunkBytes, FreeBytes: (p.chunks - min(p.used(), p.chunks)) * ChunkBytes,
 			MetadataBytes: p.metaBytes, MetadataUsedBytes: p.metaUsed})
 	}
@@ -1090,14 +1097,77 @@ func (f *Fake) GrowThinPool(_ context.Context, uuid string) (uint64, error) {
 		return 0, err
 	}
 	for _, a := range f.arrays {
-		if a.running && a.pool != nil && a.pool.uuid == uuid {
-			n := a.grown / ChunkBytes
+		if a.pool != nil && f.poolUp(a) && a.pool.uuid == uuid {
+			var grown uint64
+			for _, b := range f.arrays {
+				if b == a || b.extends == a.pool {
+					grown += b.grown
+					b.grown = 0
+				}
+			}
+			n := grown / ChunkBytes
 			a.pool.chunks += n
-			a.grown = 0
 			return n * ChunkBytes, done(nil)
 		}
 	}
 	return 0, done(notFound("thin pool %s not found", uuid))
+}
+
+// poolUp reports whether the thin pool on a is loaded: a runs, and so does every array it was
+// extended onto (LVM doesn't activate a group missing a PV).
+func (f *Fake) poolUp(a *array) bool {
+	if !a.running {
+		return false
+	}
+	for _, b := range f.arrays {
+		if a.pool != nil && b.extends == a.pool && !b.running {
+			return false
+		}
+	}
+	return true
+}
+
+// ArrayBytes is the room AddArrayToThinPool gives a thin pool: as much as a new pool has.
+const ArrayBytes = defaultChunks * ChunkBytes
+
+func (f *Fake) AddArrayToThinPool(_ context.Context, uuid, arrayName string) error {
+	done, err := f.begin("AddArrayToThinPool")
+	if err != nil {
+		return err
+	}
+	b := f.arrayNamed(arrayName)
+	if b == nil || !b.running {
+		return done(notFound("array %s not found", arrayName))
+	}
+	for _, a := range f.arrays {
+		if a.pool != nil && a.pool.uuid == uuid {
+			switch {
+			case b.extends == a.pool:
+				return done(nil)
+			case b.pool != nil || b.extends != nil || b == a:
+				return done(fmt.Errorf("array %s is already in a thin pool", arrayName))
+			}
+			b.extends, b.grown = a.pool, ArrayBytes
+			return done(nil)
+		}
+	}
+	return done(notFound("thin pool %s not found", uuid))
+}
+
+func (f *Fake) RemoveArrayFromThinPool(_ context.Context, uuid, arrayName string) error {
+	done, err := f.begin("RemoveArrayFromThinPool")
+	if err != nil {
+		return err
+	}
+	b := f.arrayNamed(arrayName)
+	if b == nil || b.extends == nil || b.extends.uuid != uuid {
+		return done(notFound("array %s is not in thin pool %s", arrayName, uuid))
+	}
+	if b.grown == 0 {
+		return done(fmt.Errorf("array %s is in use by thin pool %s", arrayName, b.extends.name))
+	}
+	b.extends, b.grown = nil, 0
+	return done(nil)
 }
 
 // PoolGeneration is how often a thin pool was created under a name.
@@ -1148,6 +1218,11 @@ func (f *Fake) DeleteThinPool(_ context.Context, uuid, name string) error {
 					}
 				}
 			}
+			for _, b := range f.arrays {
+				if b.extends == a.pool {
+					b.extends, b.grown = nil, 0
+				}
+			}
 			a.pool = nil
 			return done(nil)
 		}
@@ -1160,7 +1235,7 @@ func (f *Fake) DeleteThinPool(_ context.Context, uuid, name string) error {
 // resolve finds a volume by UUID or "pool/name" in the running pools.
 func (f *Fake) resolve(ref string) *volume {
 	for _, a := range f.arrays {
-		if !a.running || a.pool == nil {
+		if a.pool == nil || !f.poolUp(a) {
 			continue
 		}
 		for _, v := range a.pool.volumes {
@@ -1180,7 +1255,7 @@ func (f *Fake) Volumes(context.Context) ([]dataplane.Volume, error) {
 	defer done()
 	var out []dataplane.Volume
 	for _, a := range f.arrays {
-		if !a.running || a.pool == nil {
+		if a.pool == nil || !f.poolUp(a) {
 			continue
 		}
 		for _, v := range a.pool.sorted() {
@@ -1211,7 +1286,7 @@ func (f *Fake) CreateVolume(_ context.Context, poolName, name string, size uint6
 		return "", err
 	}
 	for _, a := range f.arrays {
-		if a.running && a.pool != nil && a.pool.name == poolName {
+		if a.pool != nil && f.poolUp(a) && a.pool.name == poolName {
 			v, err := f.newVolume(a.pool, name, size, thin)
 			if err = done(err); err != nil {
 				return "", err
@@ -1615,7 +1690,7 @@ func (f *Fake) IOStats(_ context.Context, device string) (*dataplane.IOStats, er
 			continue
 		}
 		add(a.name)
-		if a.pool != nil {
+		if a.pool != nil && f.poolUp(a) {
 			for _, v := range a.pool.sorted() {
 				if !v.snapshot {
 					add(a.pool.name + "/" + v.name)
@@ -1645,7 +1720,7 @@ func (f *Fake) Unmanaged(_ context.Context, known dataplane.Known) ([]dataplane.
 		if !known.Devices[a.name] {
 			out = append(out, dataplane.UnmanagedObject{Kind: "MD_ARRAY", Name: a.name})
 		}
-		if a.pool == nil {
+		if a.pool == nil || !f.poolUp(a) {
 			continue
 		}
 		if !known.ThinPools[a.pool.uuid] {

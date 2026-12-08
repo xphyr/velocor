@@ -32,13 +32,13 @@ type RangeOwner struct {
 	Length uint64
 }
 
-// RangeOwners maps byte ranges of the array under volume group vg (its only PV) to what holds
-// them: LVM's extents, and inside the thin pool's data, the thin volumes mapping those blocks (a
-// block shared by snapshots has an owner each). It reads the pool's mappings from a metadata
-// snapshot (thin_dump), so the pool keeps serving I/O meanwhile.
-func (p *Plane) RangeOwners(ctx context.Context, vg, pool string, ranges []Extent) ([]RangeOwner, error) {
+// RangeOwners maps byte ranges of an array, the physical volume pv of volume group vg, to what
+// holds them: LVM's extents on that PV, and inside the thin pool's data, the thin volumes mapping
+// those blocks (a block shared by snapshots has an owner each). It reads the pool's mappings from
+// a metadata snapshot (thin_dump), so the pool keeps serving I/O meanwhile.
+func (p *Plane) RangeOwners(ctx context.Context, vg, pv, pool string, ranges []Extent) ([]RangeOwner, error) {
 	out, err := p.lvm(ctx, "pvs", "--reportformat", "json", "--units", "b", "--nosuffix",
-		"-o", "pv_name,pe_start,vg_extent_size", "-S", "vg_name="+vg)
+		"-o", "pv_name,pe_start,vg_extent_size", "-S", "vg_name="+vg+" && pv_name="+pv)
 	if err != nil {
 		return nil, err
 	}
@@ -51,7 +51,7 @@ func (p *Plane) RangeOwners(ctx context.Context, vg, pool string, ranges []Exten
 	if err != nil {
 		return nil, err
 	}
-	segs, err := parseSegments(out, extent)
+	segs, err := parseSegments(out, extent, pv)
 	if err != nil {
 		return nil, err
 	}
@@ -76,6 +76,9 @@ type segment struct {
 	lv      string // without LVM's brackets for hidden LVs
 	offset  uint64 // where the segment starts in the LV
 	extents []Extent
+	// elsewhere marks the extents on another PV of the group: they take up part of the LV, and
+	// none of the PV being mapped.
+	elsewhere []bool
 }
 
 func parsePVStart(out []byte) (peStart, extent uint64, err error) {
@@ -100,10 +103,11 @@ func parsePVStart(out []byte) (peStart, extent uint64, err error) {
 	return peStart, extent, nil
 }
 
-// parseSegments reads the LVs' segments on the PV ("seg_pe_ranges": "/dev/md126:448-57121",
+// parseSegments reads the LVs' segments on the PV pv ("seg_pe_ranges": "/dev/md126:448-57121",
 // several separated by spaces; LVs stacked on other LVs, such as the thin pool on its data LV,
-// name an LV instead of the PV, and thin volumes none: both skipped).
-func parseSegments(out []byte, extent uint64) ([]segment, error) {
+// name an LV instead of the PV, and thin volumes none: both skipped, as are extents on the
+// group's other PVs). An LV's offset in a segment counts the extents on every PV.
+func parseSegments(out []byte, extent uint64, pv string) ([]segment, error) {
 	var rep struct {
 		Report []struct {
 			LV []map[string]string `json:"lv"`
@@ -129,6 +133,7 @@ func parseSegments(out []byte, extent uint64) ([]segment, error) {
 					return nil, fmt.Errorf("lvs report: physical extents %q", pr)
 				}
 				s.extents = append(s.extents, Extent{Offset: first * extent, Length: (last - first + 1) * extent})
+				s.elsewhere = append(s.elsewhere, dev != pv)
 			}
 			if len(s.extents) > 0 {
 				segs = append(segs, s)
@@ -154,7 +159,11 @@ func lvmOwners(ranges []Extent, peStart uint64, segs []segment, pool string) (ow
 		todo := []Extent{{Offset: r.Offset - peStart, Length: r.Length}}
 		for _, s := range segs {
 			lvOff := s.offset
-			for _, e := range s.extents {
+			for i, e := range s.extents {
+				if s.elsewhere[i] {
+					lvOff += e.Length
+					continue
+				}
 				var rest []Extent
 				for _, t := range todo {
 					lo, hi := max(t.Offset, e.Offset), min(t.Offset+t.Length, e.Offset+e.Length)

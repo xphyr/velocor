@@ -30,13 +30,29 @@ const dumpXML = `<superblock uuid="" time="1" transaction="2" flags="0" version=
   </device>
 </superblock>`
 
+// A segment's extents on the group's other PVs take up part of the LV but none of the mapped PV
+// (a pool on several arrays: L-7).
+func TestSegmentsOnSeveralPVs(t *testing.T) {
+	const extent = 4 << 20
+	out := `{"report": [{"lv": [{"lv_name":"[thin_tdata]", "segtype":"linear", "seg_start":"0", "seg_pe_ranges":"/dev/md126:0-9"},` +
+		`{"lv_name":"[thin_tdata]", "segtype":"linear", "seg_start":"41943040", "seg_pe_ranges":"/dev/md125:0-9"}]}], "log": []}`
+	segs, err := parseSegments([]byte(out), extent, "/dev/md125")
+	if err != nil {
+		t.Fatal(err)
+	}
+	owners, tdata := lvmOwners([]Extent{{Offset: 1 << 20, Length: 4096}}, 1<<20, segs, "thin")
+	if len(owners) != 0 || len(tdata) != 1 || tdata[0].Offset != 10*extent {
+		t.Fatalf("owners %+v, thin data %+v: want offset %d in the data LV", owners, tdata, 10*extent)
+	}
+}
+
 func TestRangeOwners(t *testing.T) {
 	const mib, kib = 1 << 20, 1 << 10
 	peStart, extent, err := parsePVStart([]byte(pvJSON))
 	if err != nil || peStart != mib || extent != 4*mib {
 		t.Fatalf("pvs: %d %d %v", peStart, extent, err)
 	}
-	segs, err := parseSegments([]byte(segmentsJSON), extent)
+	segs, err := parseSegments([]byte(segmentsJSON), extent, "/dev/md126")
 	if err != nil || len(segs) != 4 {
 		t.Fatalf("segments %+v %v", segs, err)
 	}

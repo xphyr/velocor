@@ -183,7 +183,12 @@ func (p *Plane) Settle(ctx context.Context, claimed []string) error {
 		return fmt.Errorf("list volumes: %w", err)
 	}
 	var errs []error
+	incomplete := map[string]bool{}
 	for _, vg := range vgs {
+		if vg.MissingPVs > 0 {
+			incomplete[vg.Name] = true // a group missing a PV waits for its array (a pool on several: L-7)
+			continue
+		}
 		if allActive(lvs, vg.Name) {
 			continue
 		}
@@ -195,7 +200,7 @@ func (p *Plane) Settle(ctx context.Context, claimed []string) error {
 		}
 	}
 	for _, lv := range lvs {
-		if !isVolume(lv) || isSnapshot(lv) || lv.Name == metaLV || p.k.WrapperCurrent(lv.Name, p.k.LVPath(lv.VG, lv.Name)) {
+		if !isVolume(lv) || isSnapshot(lv) || lv.Name == metaLV || incomplete[lv.VG] || p.k.WrapperCurrent(lv.Name, p.k.LVPath(lv.VG, lv.Name)) {
 			continue
 		}
 		if err := p.ensureWrapper(ctx, lv); err != nil {

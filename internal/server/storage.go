@@ -361,9 +361,12 @@ func (s *Server) handleDeletePool(w http.ResponseWriter, r *http.Request) {
 		writeError(w, fmt.Errorf("delete the thin pool: %w", err))
 		return
 	}
-	if err := s.dp.DeleteArray(r.Context(), pool.ArrayName); err != nil && !dataplane.IsNotFound(err) {
-		writeError(w, fmt.Errorf("delete the array: %w", err))
-		return
+	arrays := store.PoolArrays(pool)
+	for i := len(arrays) - 1; i >= 0; i-- { // the added ones first (L-7)
+		if err := s.dp.DeleteArray(r.Context(), arrays[i]); err != nil && !dataplane.IsNotFound(err) {
+			writeError(w, fmt.Errorf("delete array %s: %w", arrays[i], err))
+			return
+		}
 	}
 	if err := s.store.DeletePool(id); err != nil {
 		writeError(w, err)

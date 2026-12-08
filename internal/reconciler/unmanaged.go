@@ -97,6 +97,9 @@ func (r *Reconciler) scanUnmanaged(ctx context.Context, examined bool) ([]Unmana
 	for _, pl := range pools {
 		known.ThinPools[pl.ThinPoolUUID] = true
 		known.Devices[pl.ArrayName], known.Devices[pl.Device] = true, true
+		for _, a := range pl.MoreArrays {
+			known.Devices[a] = true
+		}
 	}
 	for _, d := range disks {
 		known.Devices[d.Handle] = true

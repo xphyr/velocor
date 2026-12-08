@@ -513,6 +513,26 @@ async function createPoolDialog() {
   });
 }
 
+// Disks added to a pool become another array of its RAID level (docs/review-history.md L-7).
+async function addDisksDialog(p) {
+  const free = (await list("/disks", "disks")).filter((d) => d.claimed && !d.pool_id && !d.is_boot_device);
+  const n = (p.members || []).filter((m) => !m.array).length;
+  openDialog({
+    title: `Add disks to ${p.name}`,
+    intro: `The disks become another ${p.raid_level} array${p.raid_level === "RAID1" ? ` (as many disks as you like, 2 or more; the first array has ${n})` : ""}, and the pool's space grows onto it. Volumes keep serving I/O; data already written stays where it is.`,
+    warning: el("div", { class: "panel-notice warn" }, "The pool then needs every one of its arrays: if all disks of one array are lost, the whole pool is. Mirrors survive a disk lost in each array. An array can't be removed again."),
+    submit: "Add disks",
+    fields: [
+      { name: "disks", kind: "checks", label: "Disks", options: free.map((d) => ({ value: d.id, label: `${d.name || d.id} (${d.type}, ${humanSize(d.size_bytes)})` })), empty: "No claimed disks are free. Claim some on the Disks screen first." },
+    ],
+    action: (v) => {
+      if (!v.disks || !v.disks.length) throw new Error("Choose the disks to add.");
+      return send("POST", `/pools/${encodeURIComponent(p.id)}/arrays`, { disk_ids: v.disks });
+    },
+    done: (r) => { notify(`Added ${humanSize((r && r.added_bytes) || 0)} to ${p.name}.`); rerender(); },
+  });
+}
+
 function deletePoolDialog(p) {
   confirmDialog({
     title: `Delete pool ${p.name}`,
@@ -741,7 +761,7 @@ function scrubFact(p, sv) {
   const tone = t.unrecoverable_blocks || t.write_errors ? "bad" : found.length ? "warn" : "ok";
   const running = sc && sc.state === "RUNNING";
   const state = !sc ? el("span", { class: "muted" }, "never scrubbed")
-    : [pill(running ? `running, ${(sc.percent || 0).toFixed(1)}%` : sc.state.toLowerCase(), running ? "quiet" : sc.state === "FAILED" ? "bad" : sc.state === "COMPLETED" ? tone : "warn"),
+    : [pill(running ? `running, ${sv.arrays > 1 ? `array ${(sc.array || 0) + 1} of ${sv.arrays}, ` : ""}${(sc.percent || 0).toFixed(1)}%` : sc.state.toLowerCase(), running ? "quiet" : sc.state === "FAILED" ? "bad" : sc.state === "COMPLETED" ? tone : "warn"),
       el("span", { class: "sub" }, [sc.manual ? "Started by hand" : "Scheduled", sc.repair ? "compare and repair" : "check only", `started ${humanTime(sc.started_at)}`].join(", ")),
       sc.note && el("span", { class: "sub" }, sc.note),
       el("span", { class: "sub" }, found.length ? found.join("; ") : "Nothing found so far."),
@@ -787,12 +807,14 @@ async function pool(id) {
     .map((m) => ({ ...m, disk: diskOf(m.disk_id) }));
   const rebuilding = slots.some((m) => m.state === "REBUILDING");
   const redundant = p.raid_level === "RAID1";
+  const arrays = [p.array_name, ...(p.more_arrays || [])];
   const detached = (p.detached_disk_ids || []).map((did) => ({ id: did, ...diskOf(did) }));
   return [
     el("p", { class: "crumb" }, el("a", { href: "#/pools" }, "Pools")),
     el("h1", {}, p.name),
     el("div", { class: "toolbar" },
       action(can.provision, { class: "primary", disabled: p.health_status === "UNAVAILABLE" || p.space_state === "CRITICAL" || p.space_state === "FULL", onclick: () => createVolumeDialog(p.id) }, "Create volume"),
+      action(can.admin, { id: "add-disks", disabled: p.health_status !== "ONLINE", onclick: () => addDisksDialog(p) }, "Add disks"),
       p.health_status === "UNAVAILABLE" && action(can.admin, { class: "danger", id: "start-degraded", onclick: () => startDegradedDialog(p) }, "Start degraded"),
       action(can.admin, { class: "danger-quiet", id: "delete-pool", disabled: volumes.length > 0, onclick: () => deletePoolDialog(p) }, "Delete"),
       volumes.length > 0 && can.admin && el("span", { class: "muted" }, "It can't be deleted while it has volumes.")),
@@ -816,7 +838,9 @@ async function pool(id) {
       p.last_move && fact("Disk moved", [`Slot ${p.last_move.slot}: ${p.last_move.old_disk_id} is now ${p.last_move.new_disk_id}`,
         el("span", { class: "sub" }, `Found ${humanTime(p.last_move.at)} in another port or PCIe slot${p.last_move.serial ? ` (serial ${p.last_move.serial})` : ""} and relinked. A disk that moves without being moved may have a cable or backplane problem.`)]),
       fact("Chunk size", humanSize(p.chunk_size_bytes)),
-      fact("Array", mono(p.array_name)),
+      fact(arrays.length > 1 ? "Arrays" : "Array", arrays.length > 1
+        ? [arrays.map((a, i) => el("span", { class: "sub mono" }, `${i}: ${a}`)), el("span", { class: "sub" }, "The pool's space spans them; each is needed.")]
+        : mono(p.array_name)),
       fact("Thin pool", [mono(p.thin_pool_name), el("span", { class: "sub mono" }, p.thin_pool_uuid)]),
       fact("Configuration copy", p.meta_error
         ? [pill("out of date", "warn"), el("span", { class: "sub" }, p.meta_error)]
@@ -828,6 +852,7 @@ async function pool(id) {
     el("h2", {}, "Disks"),
     table([
       { title: "Slot", num: true, cell: (m) => String(m.slot) },
+      arrays.length > 1 && { title: "Array", num: true, cell: (m) => String(m.array || 0) },
       { title: "Disk", cell: (m) => (m.disk_id ? [el("strong", {}, m.disk.name || m.disk_id), el("span", { class: "sub mono" }, m.disk_id)] : el("span", { class: "muted" }, "empty")) },
       { title: "State", cell: memberState },
       { title: "Model", cell: (m) => m.disk.model || "-" },
@@ -837,7 +862,7 @@ async function pool(id) {
           el("button", { class: m.state === "ACTIVE" && !m.needs_replacement ? "danger-quiet" : "primary", onclick: () => replaceDiskDialog(p, m) }, "Replace"),
         m.needs_replacement && el("button", { class: "danger-quiet", onclick: () => clearReplacementDialog(p, m) }, "Keep disk"),
       ].filter(Boolean) },
-    ], slots, { filter: false, empty: "No disks.", state: stateOf("pool-disks") }),
+    ].filter(Boolean), slots, { filter: false, empty: "No disks.", state: stateOf("pool-disks") }),
     detached.length > 0 && [
       el("h3", {}, "Disks that left the pool"),
       el("p", { class: "muted" }, "Failed, removed or replaced disks stay tied to the pool until you release them, so they can't be reused by accident."),

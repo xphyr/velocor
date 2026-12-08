@@ -378,8 +378,14 @@ veloctl pool scrub <pool-id> --start                   # scrub now, outside the 
 A RAID1 pool grows once each of its disks has been replaced by a larger one (`veloctl pool
 replace`, one disk at a time, waiting for each rebuild): the pool then shows how much room it
 has to grow (`growable_bytes`, from 1 GiB), and `veloctl pool grow <pool-id>` (or Grow on the
-pool's page) makes the RAID use the larger disks and adds the space to the pool, online. Adding
-disks to a pool isn't possible yet.
+pool's page) makes the RAID use the larger disks and adds the space to the pool, online.
+
+Disks added to a pool become another array of its RAID level (`veloctl pool add-disks <pool-id>
+--disks d5,d6`, or Add disks on the pool's page; the disks must be claimed): the pool's space
+grows onto it while volumes keep serving I/O, and new data spreads over both arrays, as in a
+RAID10. The pool then needs every one of its arrays: a pool of mirrors survives a disk lost in
+each array, not both disks of one. An array can't be removed from a pool again, and adding disks
+is refused while an array is degraded or rebuilding.
 
 A disk that failed a write but stayed in its RAID is flagged for replacement
 (`needs_replacement`) until it is replaced; `veloctl pool clear-replacement <pool-id> <disk-id>`

@@ -66,7 +66,7 @@ func (s *BoltStore) ReplacePoolMember(poolID string, slot int, newDiskID string)
 		if old := members[slot].DiskID; old != "" && old != newDiskID && !slices.Contains(out.DetachedDiskIDs, old) {
 			out.DetachedDiskIDs = append(out.DetachedDiskIDs, old)
 		}
-		members[slot] = PoolMember{Slot: slot, DiskID: newDiskID, State: MemberStateRebuilding}
+		members[slot] = PoolMember{Slot: slot, Array: members[slot].Array, DiskID: newDiskID, State: MemberStateRebuilding}
 		SetPoolMembers(&out, members)
 		d.PoolID = poolID
 		d.UpdatedAt = time.Now().UTC()

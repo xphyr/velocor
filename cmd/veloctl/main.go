@@ -821,7 +821,7 @@ func runDisk(cfg *cliConfig, args []string) error {
 
 func runPool(cfg *cliConfig, args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("subcommand required: list | get | create | set-space | replace | start-degraded | grow | clear-replacement | release-disk | scrub | importable | import | delete")
+		return fmt.Errorf("subcommand required: list | get | create | add-disks | set-space | replace | start-degraded | grow | clear-replacement | release-disk | scrub | importable | import | delete")
 	}
 	switch args[0] {
 	case "importable", "import":
@@ -883,7 +883,12 @@ func runPool(cfg *cliConfig, args []string) error {
 		}
 		p, _ := resp["pool"].(map[string]any)
 		fmt.Printf("Pool:    %v (%v)\n", p["name"], p["id"])
-		fmt.Printf("RAID:    %v on %v\n", p["raid_level"], p["array_name"])
+		arrays := append([]any{p["array_name"]}, sliceOfAny(p["more_arrays"])...)
+		if len(arrays) == 1 {
+			fmt.Printf("RAID:    %v on %v\n", p["raid_level"], p["array_name"])
+		} else {
+			fmt.Printf("RAID:    %d %v arrays: %v (each needed; the pool's space spans them)\n", len(arrays), p["raid_level"], strings.Trim(fmt.Sprint(arrays), "[]"))
+		}
 		fmt.Printf("Health:  %v %v\n", p["health_status"], strOrEmpty(p["status_message"]))
 		fmt.Printf("Size:    %s total, %s free\n", humanBytes(uint64FromAny(p["total_bytes"])), humanBytes(uint64FromAny(p["free_bytes"])))
 		sp, _ := p["space_policy"].(map[string]any)
@@ -910,7 +915,7 @@ func runPool(cfg *cliConfig, args []string) error {
 			}
 		}
 		tw := newTabWriter()
-		fmt.Fprintln(tw, "\nSLOT\tDISK\tSTATE\tREBUILD\tBAD BLOCKS")
+		fmt.Fprintln(tw, "\nSLOT\tARRAY\tDISK\tSTATE\tREBUILD\tBAD BLOCKS")
 		for _, m := range sliceOfMaps(p["members"]) {
 			rebuild := ""
 			if m["state"] == "REBUILDING" {
@@ -924,7 +929,7 @@ func runPool(cfg *cliConfig, args []string) error {
 			if m["needs_replacement"] == true {
 				state += " (write failed: replace)"
 			}
-			fmt.Fprintf(tw, "%v\t%v\t%v\t%v\t%v\n", uint64FromAny(m["slot"]), strOrDash(m["disk_id"]), state, rebuild, bad)
+			fmt.Fprintf(tw, "%v\t%v\t%v\t%v\t%v\t%v\n", uint64FromAny(m["slot"]), uint64FromAny(m["array"]), strOrDash(m["disk_id"]), state, rebuild, bad)
 		}
 		if err := tw.Flush(); err != nil {
 			return err
@@ -935,6 +940,23 @@ func runPool(cfg *cliConfig, args []string) error {
 				fmt.Printf("  %v\n", d)
 			}
 		}
+		return nil
+
+	case "add-disks":
+		fs := flag.NewFlagSet("pool add-disks", flag.ExitOnError)
+		disksCSV := fs.String("disks", "", "Comma-separated claimed disk IDs: they become another array of the pool's RAID level")
+		id, err := parseWithID(fs, args[1:])
+		if err != nil || *disksCSV == "" {
+			return fmt.Errorf("usage: veloctl pool add-disks <pool-id> --disks <disk-id>,<disk-id>[,...]")
+		}
+		resp, err := cfg.request("POST", "/api/v1/pools/"+id+"/arrays", map[string]any{"disk_ids": strings.Split(*disksCSV, ",")})
+		if err != nil {
+			return err
+		}
+		if cfg.jsonOutput {
+			return printJSON(resp)
+		}
+		fmt.Printf("Added array %v to pool %s: %s more space\n", resp["array"], id, humanBytes(uint64FromAny(resp["added_bytes"])))
 		return nil
 
 	case "replace":
@@ -2322,7 +2344,11 @@ func printScrub(resp map[string]any) {
 		if sc["repair"] != true {
 			mode = "check only"
 		}
-		fmt.Printf("Scrub: %v (%s, %s), %.1f%% done, started %v\n", sc["state"], kind, mode, pct, sc["started_at"])
+		where := ""
+		if n := uint64FromAny(resp["arrays"]); n > 1 {
+			where = fmt.Sprintf(" of array %d of %d", uint64FromAny(sc["array"])+1, n)
+		}
+		fmt.Printf("Scrub: %v (%s, %s), %.1f%% done%s, started %v\n", sc["state"], kind, mode, pct, where, sc["started_at"])
 		if note := strOrEmpty(sc["note"]); note != "" {
 			fmt.Printf("  %s\n", note)
 		}
