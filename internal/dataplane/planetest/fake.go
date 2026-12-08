@@ -79,6 +79,7 @@ type array struct {
 	events            uint64
 	running           bool
 	percent           uint32 // of the rebuild
+	resync            *dataplane.Resync
 	scrub             *dataplane.Scrub
 	scrubStarts       []uint64
 	pool              *pool
@@ -675,7 +676,11 @@ func (f *Fake) Arrays(context.Context) ([]dataplane.Array, error) {
 		if a.level == "raid0" {
 			x.Operational = uint32(len(a.slots))
 		}
-		if x.Rebuild == nil && x.Operational == x.Slots {
+		if a.resync != nil {
+			rs := *a.resync
+			x.Resync = &rs
+		}
+		if x.Rebuild == nil && x.Resync == nil && x.Operational == x.Slots {
 			x.GrowableBytes = a.growable
 		}
 		if a.scrub != nil {
@@ -725,6 +730,20 @@ func (f *Fake) advance(a *array) {
 	}
 	a.percent = 0
 	f.stamp(a)
+}
+
+// SetResync shows a resync of array name at percent; a negative percent ends it.
+func (f *Fake) SetResync(name string, percent int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	a := f.arrayNamed(name)
+	if a == nil {
+		panic("planetest: no array " + name)
+	}
+	a.resync = nil
+	if percent >= 0 {
+		a.resync = &dataplane.Resync{Percent: uint32(percent)}
+	}
 }
 
 // SetRebuildProgress sets how far an array's rebuild is; 100 finishes it.

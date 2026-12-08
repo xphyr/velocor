@@ -1,0 +1,16 @@
+[Unit]
+Description=End the export connections at shutdown
+# Started before velod, so stopped after it (velod would set the exports up again); after the
+# network, so stopped before it.
+Before=velocor-velod.service
+After=network.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/true
+ExecStop=/usr/libexec/velocor-exports-stop
+TimeoutStopSec=30s
+
+[Install]
+WantedBy=multi-user.target

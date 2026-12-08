@@ -353,6 +353,9 @@ func (s *Server) handleGrowPool(w http.ResponseWriter, r *http.Request) {
 	case rb.Rebuild != nil:
 		writeError(w, fmt.Errorf("%w: RAID %s is rebuilding %s (%d%%); grow it when that is done", store.ErrInUse, rb.Name, rb.Rebuild.Target, rb.Rebuild.Percent))
 		return
+	case rb.Resync != nil:
+		writeError(w, fmt.Errorf("%w: RAID %s is resyncing its copies (%d%%); grow it when that is done", store.ErrInUse, rb.Name, rb.Resync.Percent))
+		return
 	case rb.Scrub != nil && rb.Scrub.State == dataplane.ScrubRunning:
 		writeError(w, fmt.Errorf("%w: RAID %s is being scrubbed; stop the scrub or wait for it", store.ErrInUse, rb.Name))
 		return

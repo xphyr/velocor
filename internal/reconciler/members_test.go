@@ -82,6 +82,27 @@ func TestRebuildProgressAndCompletion(t *testing.T) {
 
 // A member that failed (an I/O error took it out) while its drive is still there must not be
 // put back: that would rebuild onto a disk that just failed. It stays out until an operator acts.
+// A resync (after an unclean stop) is said in the pool's status, but the pool stays ONLINE: both
+// copies are readable while md makes them agree.
+func TestResyncIsShownNotDegraded(t *testing.T) {
+	e := newEnv(t)
+	pool, _ := e.provision(store.RaidLevel1, "0000:01:00.0", "0000:02:00.0")
+	e.fake.SetResync(pool.ArrayName, 40)
+	e.reconcile()
+	p := e.pool()
+	if p.HealthStatus != store.HealthStatusOnline || !strings.Contains(p.StatusMessage, "resyncing its copies (40%") {
+		t.Fatalf("during the resync: %s %q", p.HealthStatus, p.StatusMessage)
+	}
+	if st := e.rec.State(); len(st.DegradedResources) != 0 {
+		t.Fatalf("a resync degraded %v", st.DegradedResources)
+	}
+	e.fake.SetResync(pool.ArrayName, -1)
+	e.reconcile()
+	if p := e.pool(); p.HealthStatus != store.HealthStatusOnline || p.StatusMessage != "" {
+		t.Fatalf("after the resync: %s %q", p.HealthStatus, p.StatusMessage)
+	}
+}
+
 func TestFailedMemberIsNotPutBack(t *testing.T) {
 	e := newEnv(t)
 	e.provision(store.RaidLevel1, "0000:01:00.0", "0000:02:00.0")

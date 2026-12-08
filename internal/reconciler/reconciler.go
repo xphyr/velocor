@@ -450,6 +450,12 @@ func (r *Reconciler) reconcilePools(ctx context.Context, p *pass, examined bool)
 			if v.health != store.HealthStatusOnline && len(v.reasons) == 0 {
 				fail(v.health, "RAID "+pool.ArrayName+" is "+string(v.health))
 			}
+			if rs := raids[ri].Resync; rs != nil {
+				// Not a fault: both copies are readable, md makes them agree (docs/review-history.md
+				// P2-10). Said so that a slow pool after a crash has its reason.
+				reasons = append(reasons, fmt.Sprintf("RAID %s is resyncing its copies (%d%%; all of a new array, the regions "+
+					"being written at an unclean stop) and serves I/O meanwhile", pool.ArrayName, rs.Percent))
+			}
 			unreadable = raids[ri].UnreadableBytes
 			if raids[ri].GrowableBytes >= store.GrowMinBytes {
 				growable = raids[ri].GrowableBytes
