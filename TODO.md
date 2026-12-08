@@ -41,13 +41,10 @@ doesn't block the rest.
   reshape (RAID1 to RAID10).
 - [ ] **P1-14 (rest). NVMe drives moved to another PCIe slot** aren't relinked (their ID is the PCI
   address); relinking should also raise an event, not just a log line.
-- [ ] **P2-10 (rest). Recovery after an unclean stop** on the kernel stack: measure (md resyncs dirty
-  regions by its bitmap). Hosts wait meanwhile (both protocols, since 8b28391).
 - [ ] **P1-4 (rest).** A `deletionProtection` StorageClass parameter (clones from snapshots take
   another API path, so both need it); a retention period for snapshots without clones.
 - [ ] **P1-3 (rest).** A pending network change is forgotten if velod restarts during its window
   (NetworkManager still rolls it back, but it can't be confirmed any more).
-- [ ] **P1-7 (rest).** Exports aren't stopped before a reboot.
 - [ ] **P1-1 (rest).** Alert delivery to a real email / webhook receiver is untested;
   Slack / PagerDuty-native receivers (webhook covers them through relays).
 - [ ] **A-1. API audit log.** Who changed what and when (logins, creates, deletes, access and

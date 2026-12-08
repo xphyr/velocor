@@ -42,7 +42,8 @@ under KVM (no root needed; CI runs this and publishes no images unless it passes
   NVMe/TCP native multipath; one path cut, then the other, under writes; every path down for
   90 s and 3 minutes; online resize; raw block; four volumes at once; a node restart with one
   path down; a node without multipathd; a path down at attach added when it comes back; a
-  portal taken away from an export; a single iSCSI session through a 150 s outage. The links are QEMU UDP socket netdevs between the two
+  portal taken away from an export; a single iSCSI session through a 150 s outage; planned
+  reboots and hard resets of the appliance (exports ended at shutdown, arrays clean or resynced). The links are QEMU UDP socket netdevs between the two
   VMs (no privileges needed), and QMP `set_link` cuts one.
 - **Performance:** [performance.md](performance.md).
 

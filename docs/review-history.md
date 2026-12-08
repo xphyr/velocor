@@ -212,6 +212,22 @@ How things are tested: [testing.md](testing.md).
   record before logging in; multipathd still lowers it to 5 s on the paths it manages, where the
   map queues. Lab: a single session (no multipathd) through a 150 s outage under writes stalled
   162 s, no errors. 8b28391.
+- **P1-7 (rest). Exports weren't stopped before a reboot.** The kernel's targets served until the
+  kernel restarted, so host writes reached the arrays after md had marked them clean for the
+  reboot (on the lab VM one came back "not clean" and resynced after a planned reboot) and while
+  the disks were being shut down. `velocor-exports-stop.service` now ends every connection at
+  shutdown once velod has stopped: it unlinks the NVMe/TCP subsystems from their ports and
+  disables the iSCSI target portal groups. Lab (P0-1 VM and the multipath node, writes on an
+  SSD and an NVMe pool over iSCSI and NVMe/TCP): three planned reboots; the exports ended within
+  70 ms of velod stopping, the hosts saw it at once, the arrays came back clean each time, no
+  errors; the hosts' stall was 18-22 s (13-18 s without the unit). cf900fb.
+- **P2-10 (rest). Recovery after an unclean stop**, measured on the kernel data plane (lab as
+  above): a hard reset under writes stalled the hosts 16-17 s with no errors; velod started 3 s
+  after the kernel, and the arrays that were being written resynced only their dirty bitmap
+  regions, in about 1 s each. A resync was invisible: the data plane now reports it
+  (Array.Resync) and the pool's status message says so with its progress (the pool stays
+  ONLINE); scrubs wait and growing is refused meanwhile. Checked with the resync slowed to
+  1 MB/s: message shown and cleared after, a scrub refused, no host errors. cf900fb.
 - **iSCSI node records of other hosts' volumes piled up on the nodes** (found 2026-12-07). A
   SendTargets discovery lists every target the portal offers and makes a node record of each;
   the node never logged in to them, so nothing deleted them (NVW's nodes held 17-28 such targets,

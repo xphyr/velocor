@@ -52,7 +52,10 @@ power cut.
 - **Restarting or upgrading velod:** hosts see nothing. The data plane is the kernel, and velod
   is never in the I/O path.
 - **Rebooting the appliance:**
-  - Connections drop without notice. Exports aren't stopped first (TODO P1-7).
+  - At shutdown, once velod has stopped, `velocor-exports-stop.service` ends every host
+    connection (it unlinks the NVMe/TCP subsystems from their ports and disables the iSCSI
+    target portal groups), so no host write reaches the arrays while they and the disks are
+    shut down, and the arrays come back clean. Hosts reconnect when the appliance is back.
   - The API refuses to reboot while hosts are connected, unless the request says `force`. Its
     refusal lists the connected hosts.
   - At boot, velod assembles the pools and puts the exports back; the kernel doesn't keep them
@@ -80,6 +83,12 @@ power cut.
   - the CSI controller's calls (create, delete, snapshot, expand) fail and are retried by
     Kubernetes until the API is back;
   - nothing is lost or left half done (see the invariants below).
+
+- **After a crash or a power cut**, md resyncs the regions of each RAID1/RAID10 that were
+  being written (its write-intent bitmap keeps them: about a second on the lab VM after a hard
+  reset under writes). The pool
+  stays ONLINE and serves I/O meanwhile; its status message says it is resyncing, and scrubs
+  wait for it.
 
 **Plan reboots** like any single-controller array: move or stop the workloads first, or accept
 the stall.
