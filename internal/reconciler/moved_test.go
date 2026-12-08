@@ -153,3 +153,101 @@ func TestMovedStaleMemberIsNotRelinked(t *testing.T) {
 		t.Fatalf("the stale disk was taken back: %+v %v", d, err)
 	}
 }
+
+// nvmePool builds a pool of NVMe drives in these PCIe slots (ID nvme-<bdf>), with a volume.
+func (e *env) nvmePool(level store.RaidLevel, bdfs ...string) *store.Pool {
+	e.t.Helper()
+	var ids, handles []string
+	for _, bdf := range bdfs {
+		d := e.addDisk(nvmeDisk(bdf, "SN-"+bdf))
+		ids, handles = append(ids, d.ID), append(handles, d.Handle)
+	}
+	pool, _ := e.provisionOn("pool-nvme", "nvme", "vol-nvme", level, ids, handles)
+	e.reconcile()
+	if p, _ := e.st.GetPool(pool.ID); p.HealthStatus != store.HealthStatusOnline {
+		e.t.Fatalf("new pool: %s %q", p.HealthStatus, p.StatusMessage)
+	}
+	return pool
+}
+
+func nvmeDisk(bdf, serial string) *store.Disk {
+	return &store.Disk{ID: "nvme-" + strings.NewReplacer(":", "-", ".", "-").Replace(bdf), Name: "nvme", Type: store.DiskTypeNVMe,
+		PCIAddress: bdf, DevicePath: "/dev/nvme-" + bdf, SerialNumber: serial, SizeBytes: 1 << 40, BlockSize: 512,
+		HealthStatus: store.HealthStatusOnline, WriteCachePolicy: store.WriteCachePolicyDisabled}
+}
+
+// scanFindsNVMe makes the hardware scan report NVMe drives: slot -> serial.
+func (e *env) scanFindsNVMe(slots map[string]string) {
+	e.rec.discover = func() ([]*store.Disk, error) {
+		var out []*store.Disk
+		for bdf, serial := range slots {
+			d := nvmeDisk(bdf, serial)
+			d.WriteCachePolicy = ""
+			out = append(out, d)
+		}
+		return out, nil
+	}
+}
+
+// An NVMe drive's ID is its PCIe slot: one moved to another slot comes back under a new ID
+// and is relinked, and the move is recorded (docs/review-history.md P1-14).
+func TestMovedNVMeMemberComesBack(t *testing.T) {
+	e := newEnv(t)
+	pool := e.nvmePool(store.RaidLevel1, "0000:03:00.0", "0000:04:00.0")
+	e.fake.Reboot()
+	e.fake.MoveDisk("0000:04:00.0", "0000:07:00.0")
+	e.scanFindsNVMe(map[string]string{"0000:03:00.0": "SN-0000:03:00.0", "0000:07:00.0": "SN-0000:04:00.0"})
+	e.reconcile()
+	e.reconcile()
+	p, _ := e.st.GetPool(pool.ID)
+	if p.HealthStatus != store.HealthStatusOnline || strings.Join(p.DiskIDs, ",") != "nvme-0000-03-00-0,nvme-0000-07-00-0" {
+		t.Fatalf("pool: %s %q %v", p.HealthStatus, p.StatusMessage, p.DiskIDs)
+	}
+	mv := p.LastMove
+	if mv == nil || mv.Slot != 1 || mv.OldDiskID != "nvme-0000-04-00-0" || mv.NewDiskID != "nvme-0000-07-00-0" || mv.Serial != "SN-0000:04:00.0" || mv.At.IsZero() {
+		t.Fatalf("last move: %+v", mv)
+	}
+	if d, _ := e.st.GetDisk("nvme-0000-07-00-0"); d == nil || !d.Claimed || d.WriteCachePolicy != store.WriteCachePolicyDisabled {
+		t.Fatalf("new record: %+v", d)
+	}
+}
+
+// A drive moved, and another (blank) drive put into its old slot: the slot's ID now names the
+// blank drive, which isn't a member; the moved drive is relinked and the blank one left alone.
+func TestMovedNVMeMemberWithAnotherDriveInItsSlot(t *testing.T) {
+	e := newEnv(t)
+	pool := e.nvmePool(store.RaidLevel1, "0000:03:00.0", "0000:04:00.0")
+	e.fake.Reboot()
+	e.fake.MoveDisk("0000:04:00.0", "0000:07:00.0")
+	e.fake.AddDisk("0000:04:00.0") // a new, blank drive
+	e.scanFindsNVMe(map[string]string{"0000:03:00.0": "SN-0000:03:00.0", "0000:04:00.0": "SN-NEW", "0000:07:00.0": "SN-0000:04:00.0"})
+	e.reconcile()
+	e.reconcile()
+	e.reconcile()
+	p, _ := e.st.GetPool(pool.ID)
+	if p.HealthStatus != store.HealthStatusOnline || strings.Join(p.DiskIDs, ",") != "nvme-0000-03-00-0,nvme-0000-07-00-0" {
+		t.Fatalf("pool: %s %q %v", p.HealthStatus, p.StatusMessage, p.DiskIDs)
+	}
+	if p.LastMove == nil || p.LastMove.OldDiskID != "nvme-0000-04-00-0" {
+		t.Fatalf("last move: %+v", p.LastMove)
+	}
+	blank, err := e.st.GetDisk("nvme-0000-04-00-0")
+	if err != nil || blank.Claimed || blank.PoolID != "" || blank.SerialNumber != "SN-NEW" {
+		t.Fatalf("the blank drive in the old slot: %+v %v", blank, err)
+	}
+}
+
+// Both members present in their slots (the array waits for nothing): nothing is relinked.
+func TestNVMeMembersInPlaceAreLeftAlone(t *testing.T) {
+	e := newEnv(t)
+	pool := e.nvmePool(store.RaidLevel1, "0000:03:00.0", "0000:04:00.0")
+	e.fake.Reboot()
+	e.fake.AddDisk("0000:09:00.0") // an unrelated blank drive
+	e.scanFindsNVMe(map[string]string{"0000:03:00.0": "SN-0000:03:00.0", "0000:04:00.0": "SN-0000:04:00.0", "0000:09:00.0": "SN-X"})
+	e.reconcile()
+	e.reconcile()
+	p, _ := e.st.GetPool(pool.ID)
+	if p.HealthStatus != store.HealthStatusOnline || p.LastMove != nil || strings.Join(p.DiskIDs, ",") != "nvme-0000-03-00-0,nvme-0000-04-00-0" {
+		t.Fatalf("pool: %s %q %v %+v", p.HealthStatus, p.StatusMessage, p.DiskIDs, p.LastMove)
+	}
+}

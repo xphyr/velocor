@@ -77,6 +77,9 @@ type Settings struct {
 	// intact) before the reconciler purges it; nil means DefaultVolumeRetention, 0 deletes at
 	// once.
 	VolumeRetentionHours *uint32 `json:"volume_retention_hours,omitempty"`
+	// SnapshotRetentionHours is how long a deleted snapshot is kept (hidden, restorable)
+	// before the reconciler purges it; nil or 0 deletes it at once (unless clones depend on it).
+	SnapshotRetentionHours *uint32 `json:"snapshot_retention_hours,omitempty"`
 	// MonitoringEnabled runs the built-in Prometheus and Alertmanager (docs/review-history.md P1-1).
 	MonitoringEnabled bool `json:"monitoring_enabled,omitempty"`
 	// OSUpgrade records the OS image velod last staged, so that after the reboot it can tell
@@ -88,6 +91,28 @@ type Settings struct {
 	Alerting AlertingSettings `json:"alerting,omitempty"`
 	// Scrub schedules the pools' background scrubs (docs/review-history.md P2-2).
 	Scrub ScrubSettings `json:"scrub,omitempty"`
+	// NetworkChange is a network change waiting for confirmation (docs/review-history.md P1-3),
+	// kept so that a velod restarted during its window can still confirm or roll it back.
+	// nil: none pending.
+	NetworkChange *PendingNetworkChange `json:"network_change,omitempty"`
+}
+
+// PendingNetworkChange is what velod needs to finish a network change after a restart.
+type PendingNetworkChange struct {
+	ID        string `json:"id"`
+	Interface string `json:"interface"`
+	// Request is the API request that made the change (the server's type, kept as JSON).
+	Request      json.RawMessage `json:"request"`
+	DNS          []string        `json:"dns,omitempty"`
+	OldAddresses []string        `json:"old_addresses,omitempty"`
+	NewAddress   string          `json:"new_address,omitempty"`
+	AppliedAt    time.Time       `json:"applied_at"`
+	Deadline     time.Time       `json:"deadline"`
+	By           string          `json:"by"`
+	// Checkpoint is NetworkManager's checkpoint; BootID the kernel's boot ID when it was
+	// taken (checkpoints don't survive a reboot, and their paths are reused after one).
+	Checkpoint string `json:"checkpoint"`
+	BootID     string `json:"boot_id"`
 }
 
 // ScrubSettings schedule the pools' background scrubs. Zero values mean the defaults.
@@ -484,15 +509,18 @@ type Pool struct {
 	// DetachedDiskIDs are disks that left the RAID (failed, removed or replaced) but stay
 	// bound to the pool until an operator releases them, so they can't be reused by accident.
 	DetachedDiskIDs []string `json:"detached_disk_ids,omitempty"`
-	StripSizeKB     uint32   `json:"strip_size_kb"`
-	ChunkSizeBytes  uint32   `json:"chunk_size_bytes"`
-	ArrayName       string   `json:"array_name"`
-	Device          string   `json:"device"`
-	ThinPoolUUID    string   `json:"thin_pool_uuid"`
-	ThinPoolName    string   `json:"thin_pool_name"`
-	TotalBytes      uint64   `json:"total_bytes"`
-	FreeBytes       uint64   `json:"free_bytes"`
-	AllocatedBytes  uint64   `json:"allocated_bytes"`
+	// LastMove is the last member that came back under a new disk ID and was relinked (moved
+	// to another port or PCIe slot; docs/review-history.md P1-14).
+	LastMove       *MemberMove `json:"last_move,omitempty"`
+	StripSizeKB    uint32      `json:"strip_size_kb"`
+	ChunkSizeBytes uint32      `json:"chunk_size_bytes"`
+	ArrayName      string      `json:"array_name"`
+	Device         string      `json:"device"`
+	ThinPoolUUID   string      `json:"thin_pool_uuid"`
+	ThinPoolName   string      `json:"thin_pool_name"`
+	TotalBytes     uint64      `json:"total_bytes"`
+	FreeBytes      uint64      `json:"free_bytes"`
+	AllocatedBytes uint64      `json:"allocated_bytes"`
 	// Space accounting (P0-2), maintained by the reconciler: CommittedBytes is every volume's
 	// full size plus what snapshots hold; AvailableBytes is how much more the pool accepts.
 	SpacePolicy    SpacePolicy `json:"space_policy"`
@@ -561,6 +589,15 @@ type Volume struct {
 // Deleted reports whether the volume is deleted and waiting to be purged.
 func (v *Volume) Deleted() bool { return v.DeletedAt != nil }
 
+// MemberMove records a pool member that the reconciler found under a new disk ID and relinked.
+type MemberMove struct {
+	Slot      int       `json:"slot"`
+	OldDiskID string    `json:"old_disk_id"`
+	NewDiskID string    `json:"new_disk_id"`
+	Serial    string    `json:"serial,omitempty"`
+	At        time.Time `json:"at"`
+}
+
 // Snapshot represents an immutable point-in-time copy of a volume.
 type Snapshot struct {
 	ID               string    `json:"id"`
@@ -574,14 +611,19 @@ type Snapshot struct {
 	ParentSnapshotID string    `json:"parent_snapshot_id,omitempty"`
 	SequenceNumber   uint64    `json:"sequence_number"`
 	CreatedAt        time.Time `json:"created_at"`
-	// DeletedAt is set when a snapshot was deleted while volumes cloned from it still depend
-	// on it (live ones, or deleted ones waiting to be purged): it is hidden from the API and
-	// the reconciler deletes it once nothing depends on it.
+	// DeletedAt is set when a snapshot was deleted but is kept: for the snapshot retention
+	// period (PurgeAt), and while volumes cloned from it still depend on it (live ones, or
+	// deleted ones waiting to be purged). It is hidden from the API, can be restored, and the
+	// reconciler deletes it once both are over.
 	DeletedAt *time.Time `json:"deleted_at,omitempty"`
 	DeletedBy string     `json:"deleted_by,omitempty"`
+	// PurgeAt is the end of its retention period; nil: kept only for its clones.
+	PurgeAt *time.Time `json:"purge_at,omitempty"`
+	// Purging is set once its deletion has started: it can't be restored any more.
+	Purging bool `json:"purging,omitempty"`
 }
 
-// Deleted reports whether the snapshot is deleted and waiting for its clones to go.
+// Deleted reports whether the snapshot is deleted (and kept until it is purged).
 func (s *Snapshot) Deleted() bool { return s.DeletedAt != nil }
 
 // VolumeGroupSnapshot represents a point-in-time consistent group of snapshots across multiple volumes.

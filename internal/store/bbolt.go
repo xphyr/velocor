@@ -808,6 +808,9 @@ func checkPoolDeletableTx(tx *bolt.Tx, id string) (*Pool, error) {
 			if err := json.Unmarshal(v, &snap); err != nil {
 				return err
 			}
+			if snap.PoolID == id && snap.Deleted() {
+				return fmt.Errorf("%w: pool %s holds deleted snapshot %s; purge it first", ErrInUse, id, snap.ID)
+			}
 			if snap.PoolID == id {
 				return fmt.Errorf("%w: pool %s contains snapshot %s", ErrInUse, id, snap.ID)
 			}

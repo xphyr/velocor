@@ -233,3 +233,107 @@ func TestSnapshotDeleteWaitsForItsClones(t *testing.T) {
 		t.Fatal("snapshot record not purged")
 	}
 }
+
+// With a snapshot retention period, a deleted snapshot is kept, can be restored, and is
+// purged when the period ends (docs/review-history.md P1-4).
+func TestDeletedSnapshotIsKeptAndRestorable(t *testing.T) {
+	h := newHarness(t)
+	h.addDisk("d1", "0000:01:00.0")
+	poolID := h.pool("p", "RAID0", "d1")
+	src := h.volume(poolID, "src", 1<<30)
+	srcID := src["id"].(string)
+	mk := func(name string) (string, string) {
+		s := h.expect(h.do("POST", "/api/v1/volumes/"+srcID+"/snapshots", h.admin, map[string]any{"name": name}))(http.StatusCreated)["snapshot"].(map[string]any)
+		return s["id"].(string), s["handle"].(string)
+	}
+
+	// No retention by default: deleted at once.
+	if got := h.expect(h.do("GET", "/api/v1/system/snapshot-retention", h.admin, nil))(http.StatusOK); got["hours"] != float64(0) {
+		t.Fatalf("default snapshot retention: %v", got)
+	}
+	id0, lvol0 := mk("s0")
+	h.expect(h.do("DELETE", "/api/v1/snapshots/"+id0, h.admin, nil))(http.StatusOK)
+	if h.fake.VolumeExists(lvol0) {
+		t.Fatal("without retention a deleted snapshot was kept")
+	}
+
+	h.expect(h.do("PUT", "/api/v1/system/snapshot-retention", h.csiToken(), map[string]any{"hours": 48}))(http.StatusForbidden)
+	h.expect(h.do("PUT", "/api/v1/system/snapshot-retention", h.admin, map[string]any{"hours": 721}))(http.StatusBadRequest)
+	h.expect(h.do("PUT", "/api/v1/system/snapshot-retention", h.admin, map[string]any{"hours": 48}))(http.StatusOK)
+
+	id1, lvol1 := mk("s1")
+	before := time.Now()
+	h.expect(h.do("DELETE", "/api/v1/snapshots/"+id1, h.csiToken(), nil))(http.StatusOK)
+	h.expect(h.do("DELETE", "/api/v1/snapshots/"+id1, h.admin, nil))(http.StatusOK) // retry
+	h.expect(h.do("GET", "/api/v1/snapshots/"+id1, h.admin, nil))(http.StatusNotFound)
+	trash := h.expect(h.do("GET", "/api/v1/deleted-snapshots", h.admin, nil))(http.StatusOK)
+	list := trash["snapshots"].([]any)
+	if len(list) != 1 || trash["retention_hours"] != float64(48) {
+		t.Fatalf("deleted snapshots: %v", trash)
+	}
+	purgeAt, err := time.Parse(time.RFC3339, list[0].(map[string]any)["purge_at"].(string))
+	if err != nil || purgeAt.Before(before.Add(47*time.Hour)) || list[0].(map[string]any)["deleted_by"] != "token:csi" {
+		t.Fatalf("deleted snapshot: %v", list[0])
+	}
+	h.reconcile()
+	if !h.fake.VolumeExists(lvol1) {
+		t.Fatal("the reconciler purged a snapshot before its retention ended")
+	}
+	h.expect(h.do("POST", "/api/v1/snapshots/"+id1+":clone", h.admin, map[string]any{"clone_name": "c"}))(http.StatusNotFound)
+
+	// The name was reused: restoring needs another one.
+	mk("s1")
+	h.expect(h.do("POST", "/api/v1/deleted-snapshots/"+id1+"/restore", h.admin, nil))(http.StatusConflict)
+	h.expect(h.do("POST", "/api/v1/deleted-snapshots/"+id1+"/restore", h.csiToken(), map[string]any{"name": "s1-back"}))(http.StatusForbidden)
+	back := h.expect(h.do("POST", "/api/v1/deleted-snapshots/"+id1+"/restore", h.admin, map[string]any{"name": "s1-back"}))(http.StatusOK)["snapshot"].(map[string]any)
+	if back["name"] != "s1-back" || back["deleted_at"] != nil || back["purge_at"] != nil {
+		t.Fatalf("restored: %v", back)
+	}
+	h.expect(h.do("POST", "/api/v1/snapshots/"+id1+":clone", h.admin, map[string]any{"clone_name": "c"}))(http.StatusCreated)
+
+	// The period ends: the reconciler purges it.
+	id2, lvol2 := mk("s2")
+	h.expect(h.do("DELETE", "/api/v1/snapshots/"+id2, h.admin, nil))(http.StatusOK)
+	if _, err := h.st.MutateSnapshot(id2, func(s *store.Snapshot) error {
+		past := time.Now().Add(-time.Minute)
+		s.PurgeAt = &past
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h.reconcile()
+	if h.fake.VolumeExists(lvol2) {
+		t.Fatal("snapshot not purged after its retention ended")
+	}
+	h.expect(h.do("POST", "/api/v1/deleted-snapshots/"+id2+"/restore", h.admin, nil))(http.StatusNotFound)
+
+	// An administrator purges one early; a snapshot step of a clone skips the period.
+	id3, lvol3 := mk("s3")
+	h.expect(h.do("DELETE", "/api/v1/snapshots/"+id3, h.admin, nil))(http.StatusOK)
+	h.expect(h.do("DELETE", "/api/v1/deleted-snapshots/"+id3, h.csiToken(), nil))(http.StatusForbidden)
+	h.expect(h.do("DELETE", "/api/v1/deleted-snapshots/"+id3, h.admin, nil))(http.StatusOK)
+	if h.fake.VolumeExists(lvol3) {
+		t.Fatal("purged snapshot's data kept")
+	}
+	id4, lvol4 := mk("s4")
+	h.expect(h.do("DELETE", "/api/v1/snapshots/"+id4+"?retain=false", h.csiToken(), nil))(http.StatusOK)
+	if h.fake.VolumeExists(lvol4) {
+		t.Fatal("retain=false kept the snapshot")
+	}
+	h.expect(h.do("DELETE", "/api/v1/snapshots/"+id1+"?retain=maybe", h.admin, nil))(http.StatusBadRequest)
+
+	// A snapshot with a clone can't be purged early; it is kept for the clone after its period.
+	h.expect(h.do("DELETE", "/api/v1/snapshots/"+id1, h.admin, nil))(http.StatusOK)
+	h.expect(h.do("DELETE", "/api/v1/deleted-snapshots/"+id1, h.admin, nil))(http.StatusConflict)
+	if _, err := h.st.MutateSnapshot(id1, func(s *store.Snapshot) error {
+		past := time.Now().Add(-time.Minute)
+		s.PurgeAt = &past
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h.reconcile()
+	if !h.fake.VolumeExists(lvol1) {
+		t.Fatal("a snapshot a clone depends on was purged")
+	}
+}

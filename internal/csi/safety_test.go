@@ -192,3 +192,70 @@ func TestCloneRetryAndBlockExpand(t *testing.T) {
 		t.Fatalf("expand: %v %v", exp, err)
 	}
 }
+
+// The StorageClass parameter deletionProtection protects new volumes and clones of snapshots
+// and volumes (docs/review-history.md P1-4).
+func TestStorageClassDeletionProtection(t *testing.T) {
+	tmp := t.TempDir()
+	st, err := store.OpenBoltStore(filepath.Join(tmp, "v.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	fake := seedBackend(t, st, "pool-1")
+	authMgr, _ := auth.NewManager(st, "pass-123456")
+	_, tok, _ := authMgr.CreateApiToken("csi", store.RoleCSIProvisioner, time.Hour)
+	ts := httptest.NewServer(server.New(st, fake, nil, authMgr, nil, nil).Handler())
+	defer ts.Close()
+	ctrl := NewControllerServer(NewHTTPClient(ts.URL, tok, true))
+	ctx := context.Background()
+	block := []*csi.VolumeCapability{{
+		AccessType: &csi.VolumeCapability_Block{Block: &csi.VolumeCapability_BlockVolume{}},
+		AccessMode: &csi.VolumeCapability_AccessMode{Mode: csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER},
+	}}
+	on := map[string]string{"deletionProtection": "true"}
+	create := func(name string, params map[string]string, src *csi.VolumeContentSource) (*csi.CreateVolumeResponse, error) {
+		return ctrl.CreateVolume(ctx, &csi.CreateVolumeRequest{Name: name, Parameters: params, VolumeCapabilities: block,
+			CapacityRange: &csi.CapacityRange{RequiredBytes: 1 << 30}, VolumeContentSource: src})
+	}
+	protected := func(id string) bool {
+		v, err := st.GetVolume(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v.DeletionProtection
+	}
+
+	if _, err := create("bad", map[string]string{"deletionProtection": "yes please"}, nil); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("an invalid value: %v", err)
+	}
+	plain, err := create("plain", nil, nil)
+	if err != nil || protected(plain.GetVolume().GetVolumeId()) {
+		t.Fatalf("a class without the parameter: %v", err)
+	}
+	vol, err := create("kept", on, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	volID := vol.GetVolume().GetVolumeId()
+	if !protected(volID) {
+		t.Fatal("deletionProtection: true didn't protect the volume")
+	}
+	snap, err := ctrl.CreateSnapshot(ctx, &csi.CreateSnapshotRequest{Name: "snap", SourceVolumeId: volID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fromSnap, err := create("from-snap", on, &csi.VolumeContentSource{Type: &csi.VolumeContentSource_Snapshot{
+		Snapshot: &csi.VolumeContentSource_SnapshotSource{SnapshotId: snap.GetSnapshot().GetSnapshotId()}}})
+	if err != nil || !protected(fromSnap.GetVolume().GetVolumeId()) {
+		t.Fatalf("a clone of a snapshot: %v", err)
+	}
+	fromVol, err := create("from-vol", on, &csi.VolumeContentSource{Type: &csi.VolumeContentSource_Volume{
+		Volume: &csi.VolumeContentSource_VolumeSource{VolumeId: volID}}})
+	if err != nil || !protected(fromVol.GetVolume().GetVolumeId()) {
+		t.Fatalf("a clone of a volume: %v", err)
+	}
+	if _, err := ctrl.DeleteVolume(ctx, &csi.DeleteVolumeRequest{VolumeId: volID}); status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("deleting a protected volume: %v", err)
+	}
+}

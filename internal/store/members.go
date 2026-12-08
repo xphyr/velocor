@@ -86,7 +86,7 @@ func (s *BoltStore) ReplacePoolMember(poolID string, slot int, newDiskID string)
 // for the disk. It is claimed (the reconciler attaches it to
 // the data plane). The old record, of a disk that is no longer
 // there under that ID, is deleted.
-func (s *BoltStore) RelinkPoolMember(poolID, oldDiskID, newDiskID string) (*Pool, error) {
+func (s *BoltStore) RelinkPoolMember(poolID, oldDiskID, newDiskID string, at time.Time) (*Pool, error) {
 	var out Pool
 	err := s.db.Update(func(tx *bolt.Tx) error {
 		poolsB, disksB := tx.Bucket(bucketPools), tx.Bucket(bucketDisks)
@@ -113,6 +113,7 @@ func (s *BoltStore) RelinkPoolMember(poolID, oldDiskID, newDiskID string) (*Pool
 		for i := range members {
 			if members[i].DiskID == oldDiskID {
 				members[i].DiskID, found = newDiskID, true
+				out.LastMove = &MemberMove{Slot: members[i].Slot, OldDiskID: oldDiskID, NewDiskID: newDiskID, Serial: d.SerialNumber, At: at.UTC()}
 			}
 		}
 		if !found {

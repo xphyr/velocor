@@ -66,6 +66,8 @@ type CreateVolumeRequest struct {
 	PoolID    string            `json:"pool_id"`
 	SizeBytes uint64            `json:"size_bytes"`
 	Labels    map[string]string `json:"labels,omitempty"`
+	// DeletionProtection refuses deleting the volume until an administrator turns it off.
+	DeletionProtection bool `json:"deletion_protection,omitempty"`
 }
 
 // CreateExportRequest specifies parameters for exporting a Velocor volume.
@@ -103,7 +105,11 @@ type VelocorClient interface {
 	GetSnapshot(ctx context.Context, id string) (*store.Snapshot, error)
 	CreateSnapshot(ctx context.Context, volumeID, name string, labels map[string]string) (*store.Snapshot, error)
 	DeleteSnapshot(ctx context.Context, id string) error
-	CloneSnapshot(ctx context.Context, snapID, cloneName string, labels map[string]string) (*store.Volume, error)
+	// DeleteStepSnapshot deletes a snapshot that was only a step of a clone, skipping velod's
+	// snapshot retention period.
+	DeleteStepSnapshot(ctx context.Context, id string) error
+	// CloneSnapshot makes a volume from a snapshot (protect: with deletion protection).
+	CloneSnapshot(ctx context.Context, snapID, cloneName string, labels map[string]string, protect bool) (*store.Volume, error)
 	GetSnapshotAllocatedBlocks(ctx context.Context, snapID string) (*BlockMetadataResult, error)
 	GetSnapshotChangedBlocks(ctx context.Context, targetSnapID, baseSnapID string) (*BlockMetadataResult, error)
 
@@ -309,6 +315,10 @@ func (c *HTTPClient) DeleteSnapshot(ctx context.Context, id string) error {
 	return c.doJSON(ctx, http.MethodDelete, "/api/v1/snapshots/"+url.PathEscape(id), nil, nil)
 }
 
+func (c *HTTPClient) DeleteStepSnapshot(ctx context.Context, id string) error {
+	return c.doJSON(ctx, http.MethodDelete, "/api/v1/snapshots/"+url.PathEscape(id)+"?retain=false", nil, nil)
+}
+
 func (c *HTTPClient) CreateVolumeGroupSnapshot(ctx context.Context, name string, volumeIDs []string) (*VolumeGroupSnapshotResult, error) {
 	var resp VolumeGroupSnapshotResult
 	err := c.doJSON(ctx, http.MethodPost, "/api/v1/volume-group-snapshots", map[string]any{
@@ -328,14 +338,15 @@ func (c *HTTPClient) DeleteVolumeGroupSnapshot(ctx context.Context, id string) e
 	return c.doJSON(ctx, http.MethodDelete, "/api/v1/volume-group-snapshots/"+url.PathEscape(id), nil, nil)
 }
 
-func (c *HTTPClient) CloneSnapshot(ctx context.Context, snapID, cloneName string, labels map[string]string) (*store.Volume, error) {
+func (c *HTTPClient) CloneSnapshot(ctx context.Context, snapID, cloneName string, labels map[string]string, protect bool) (*store.Volume, error) {
 	var resp struct {
 		Volume *store.Volume `json:"volume"`
 	}
-	err := c.doJSON(ctx, http.MethodPost, "/api/v1/snapshots/"+url.PathEscape(snapID)+":clone", map[string]any{
-		"clone_name": cloneName,
-		"labels":     labels,
-	}, &resp)
+	body := map[string]any{"clone_name": cloneName, "labels": labels}
+	if protect {
+		body["deletion_protection"] = true
+	}
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/snapshots/"+url.PathEscape(snapID)+":clone", body, &resp)
 	return resp.Volume, err
 }
 

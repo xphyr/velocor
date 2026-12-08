@@ -188,6 +188,9 @@ func main() {
 		MaxHeaderBytes:    64 << 10,
 	}
 
+	// A network change waiting for confirmation when velod stopped can still be confirmed
+	// (docs/review-history.md P1-3); before serving, so a confirmation finds it.
+	srv.ResumeNetworkChange(ctx)
 	// The built-in Prometheus/Alertmanager have no [Install]: velod starts them when they're on.
 	go srv.StartMonitoring(ctx)
 	// Did the OS image staged before the last reboot take effect? (docs/review-history.md P1-7)

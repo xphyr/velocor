@@ -19,6 +19,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -666,6 +667,8 @@ func (s *Server) cloneSnapshot(w http.ResponseWriter, r *http.Request, snapID st
 		FilterPolicy store.FilterPolicy `json:"filter_policy"`
 		QosPolicy    json.RawMessage    `json:"qos_policy"` // refused
 		Labels       map[string]string  `json:"labels"`
+		// DeletionProtection refuses deleting the clone until an administrator turns it off.
+		DeletionProtection bool `json:"deletion_protection"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, err)
@@ -720,19 +723,20 @@ func (s *Server) cloneSnapshot(w http.ResponseWriter, r *http.Request, snapID st
 		return
 	}
 	clone := &store.Volume{
-		ID:               id,
-		Name:             req.CloneName,
-		PoolID:           pool.ID,
-		UUID:             uuid,
-		Handle:           alias,
-		Device:           alias,
-		SizeBytes:        snap.SizeBytes,
-		ThinProvision:    true,
-		ParentSnapshotID: snap.ID,
-		FilterPolicy:     req.FilterPolicy,
-		AttachmentState:  store.AttachmentStateUnattached,
-		HealthStatus:     store.HealthStatusOnline,
-		Labels:           req.Labels,
+		ID:                 id,
+		Name:               req.CloneName,
+		PoolID:             pool.ID,
+		UUID:               uuid,
+		Handle:             alias,
+		Device:             alias,
+		SizeBytes:          snap.SizeBytes,
+		ThinProvision:      true,
+		ParentSnapshotID:   snap.ID,
+		FilterPolicy:       req.FilterPolicy,
+		AttachmentState:    store.AttachmentStateUnattached,
+		HealthStatus:       store.HealthStatusOnline,
+		Labels:             req.Labels,
+		DeletionProtection: req.DeletionProtection,
 	}
 	s.finishVolumeCreate(w, r, clone, http.StatusCreated)
 }
@@ -812,6 +816,9 @@ func (s *Server) handleSnapshotBlocks(w http.ResponseWriter, r *http.Request, ta
 	writeJSON(w, http.StatusOK, resp)
 }
 
+// handleDeleteSnapshot: DELETE /api/v1/snapshots/{id}[?retain=false]. retain=false skips the
+// snapshot retention period, for snapshots that are only a step of another operation (the CSI
+// driver's clones of volumes); it is still kept while clones depend on it.
 func (s *Server) handleDeleteSnapshot(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	snap, err := s.store.GetSnapshot(id)
@@ -819,20 +826,45 @@ func (s *Server) handleDeleteSnapshot(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	if err := s.deleteSnapshot(r.Context(), snap); err != nil {
+	retain := true
+	if v := r.URL.Query().Get("retain"); v != "" {
+		b, perr := strconv.ParseBool(v)
+		if perr != nil {
+			writeError(w, fmt.Errorf("%w: retain must be true or false", store.ErrInvalidArgument))
+			return
+		}
+		retain = b
+	}
+	if err := s.deleteSnapshotKeeping(r.Context(), snap, retain); err != nil {
 		writeError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{})
 }
 
-// deleteSnapshot deletes a snapshot, or, while cloned volumes depend on it, hides it and
-// leaves its deletion to the reconciler once they are gone (docs/review-history.md P1-4).
+// deleteSnapshot deletes a snapshot, or, for the snapshot retention period and while cloned
+// volumes depend on it, hides it and leaves its deletion to the reconciler
+// (docs/review-history.md P1-4).
 func (s *Server) deleteSnapshot(ctx context.Context, snap *store.Snapshot) error {
-	deferred, err := s.store.DeferSnapshotDelete(snap.ID, time.Now(), subjectFromContext(ctx))
+	return s.deleteSnapshotKeeping(ctx, snap, true)
+}
+
+// deleteSnapshotKeeping is deleteSnapshot; retain false skips the retention period.
+func (s *Server) deleteSnapshotKeeping(ctx context.Context, snap *store.Snapshot, retain bool) error {
+	now := time.Now()
+	purgeAt := now
+	if retain {
+		purgeAt = now.Add(s.snapshotRetention())
+	}
+	deferred, err := s.store.DeferSnapshotDelete(snap.ID, now, purgeAt, subjectFromContext(ctx))
 	if err != nil || deferred {
 		return err
 	}
+	return s.purgeSnapshot(ctx, snap)
+}
+
+// purgeSnapshot deletes a snapshot's data and record for good.
+func (s *Server) purgeSnapshot(ctx context.Context, snap *store.Snapshot) error {
 	if err := s.requireDataPlane(); err != nil {
 		return err
 	}
