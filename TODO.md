@@ -39,12 +39,6 @@ doesn't block the rest.
 - [ ] **L-7 (rest). Pools can't take more disks.** A RAID1 grows onto larger replacement disks
   (L-7 (b), done); adding disks isn't possible: a second array as another PV of the group, or a
   reshape (RAID1 to RAID10).
-- [ ] **B25. Loading the embedded images failed once at boot.** velocor-1 booting dev-8b28391
-  (2026-12-07): `velocor-preload-images` failed (`podman load` of velocor-velod.oci.tar: "writing
-  blob: opening file /var/tmp/container_images_storage…/1: no such file or directory"), and velod
-  started only because it could pull its image from the registry. Earlier boots and the P0-1 VM
-  with the same image loaded fine. Without the registry velod wouldn't start: find what removed
-  the temporary file (ordering against systemd-tmpfiles?), retry the load, or load from /usr.
 - [ ] **P1-14 (rest). NVMe drives moved to another PCIe slot** aren't relinked (their ID is the PCI
   address); relinking should also raise an event, not just a log line.
 - [ ] **P2-10 (rest). Recovery after an unclean stop** on the kernel stack: measure (md resyncs dirty

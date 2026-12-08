@@ -282,6 +282,12 @@ How things are tested: [testing.md](testing.md).
 - **B23.** Pull requests run only the jobs their changes need. 71f4a27 (2026-11-19).
 - **B24.** The Makefile overrode the Containerfiles' Fedora release. c0d0611 (2026-11-19); a
   Fedora 46 build passed but 46 is still pre-release (move when released; TODO.md).
+- **B25. Loading the embedded images could fail at boot** (velocor-1, 2026-12-07). podman's own
+  tmpfiles rule (`R! /var/tmp/container_images*`) removes its temporary directories at boot, and
+  the preload unit (no default dependencies) could run beside `systemd-tmpfiles-setup`: it removed
+  the directory `podman load` was writing to, and velod started only because it could pull its
+  image. The unit now runs after `systemd-tmpfiles-setup`. Lab: with the velod image removed, the
+  lab VM loaded it at boot right after tmpfiles finished, and velod started from it.
 
 ## Kernel data plane (K-0 to K-4) and the review of 2026-11-24
 
