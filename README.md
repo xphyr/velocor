@@ -458,8 +458,21 @@ volume's page) can't be deleted, by anyone, until an administrator turns protect
 Restoring, purging, protection and the retention period need an administrator; a CSI token can
 only delete.
 
+Deleted snapshots are destroyed at once by default, because backup tools create and delete
+snapshots all the time and kept ones would hold pool space. With a snapshot retention period
+they are kept like volumes: hidden, restorable by an administrator, and purged when the period
+ends.
+
+```bash
+veloctl system snapshot-retention --hours 24        # 0 (the default) = destroy snapshots at once
+veloctl snapshot deleted                            # deleted snapshots and when they'll be purged
+veloctl snapshot restore [--name new-name] <snapshot-id>
+veloctl snapshot purge --yes <snapshot-id>
+```
+
 A snapshot that volumes were cloned from can be deleted too. It disappears at once, and its
-data goes when the last of those volumes has been deleted and purged.
+data goes when the last of those volumes has been deleted and purged (and its retention period,
+if any, has ended).
 
 ---
 
@@ -687,6 +700,7 @@ kubectl get storageclass
 | `protocol` | `NVMEOF_TCP`, `ISCSI` | `NVMEOF_TCP` | SAN transport protocol used to export the volume to Kubernetes nodes. |
 | `pool` | Pool ID or Pool Name | Auto-selected | Target Velocor storage pool. If omitted, selects the first online pool with sufficient free space. |
 | `thin` | | | Ignored: volumes are always thin-provisioned. The shipped classes no longer set it. The Helm chart keeps it on classes an older chart created, because a StorageClass's parameters can't change. The static manifest can't do that: before re-applying it over an older install, delete the two classes (`kubectl delete storageclass velocor-nvme-tcp velocor-iscsi`). Existing volumes keep working. |
+| `deletionProtection` | `true`, `false` | `false` | Creates the class's volumes, and clones made from them or their snapshots, with deletion protection: deleting a PV fails (the provisioner keeps retrying) until an administrator turns the protection off in Velocor. |
 | `portals` | Portal names or IDs, comma-separated | The chart's `defaultPortals`, else the protocol's only portal | Portals the class's volumes are exported on, all of the class's protocol. See below. |
 | `csi.storage.k8s.io/fstype` | `ext4`, `xfs` | `ext4` | Filesystem formatted onto mounted volumes by the CSI node plugin. |
 

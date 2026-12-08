@@ -199,6 +199,13 @@ groups:
 
   - name: velocor-disks
     rules:
+      - alert: VelocorPoolMemberMoved
+        expr: time() - velocor_pool_member_moved_timestamp_seconds < 86400
+        labels: {severity: warning}
+        annotations:
+          summary: "A disk of pool {{ $labels.pool }} came back under a new ID ({{ $labels.disk }}, was {{ $labels.old_disk }})"
+          description: "The disk in RAID slot {{ $labels.slot }} was found in another port or PCIe slot and relinked, so the pool came back by itself. Check it was moved on purpose: a disk that moves by itself may have a cable or backplane problem. Clears after 24 hours."
+
       - alert: VelocorDiskFailed
         expr: velocor_disk_health{pool!="",status=~"FAULTED|OFFLINE|UNAVAILABLE"} == 1
         for: 1m

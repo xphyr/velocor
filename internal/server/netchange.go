@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -21,7 +22,8 @@ import (
 // confirmation NetworkManager itself restores the checkpoint, so an appliance that a change cut
 // off comes back even if velod is the thing that can't be reached. A reboot during the window
 // also brings the old configuration back, since nothing was saved to disk. Confirming saves
-// the change and commits the checkpoint.
+// the change and commits the checkpoint. The pending change is kept in the database too, so a
+// velod restarted during the window takes it up again (ResumeNetworkChange).
 
 const (
 	defaultConfirmTimeout = 120 * time.Second
@@ -64,6 +66,7 @@ type NetworkChange struct {
 
 	checkpoint string
 	dns        []string
+	bootID     string
 }
 
 type netChanges struct {
@@ -96,15 +99,103 @@ func (n *netChanges) snapshot() (pending, last *NetworkChange) {
 	return pending, last
 }
 
-// finish moves the pending change to last with a final state.
-func (n *netChanges) finishLocked(state, msg string) *NetworkChange {
+// finishLocked moves the pending change to last with a final state and forgets its record.
+func (s *Server) finishLocked(state, msg string) *NetworkChange {
+	n := s.net
 	c := n.pending
 	c.State, c.Message, c.FinishedAt = state, msg, n.clock()
 	n.last, n.pending = c, nil
+	s.saveNetworkChange(nil)
 	return c
 }
 
-// expire notices a change whose checkpoint NetworkManager has already restored.
+// saveNetworkChange records the pending change (nil: none) in the database.
+func (s *Server) saveNetworkChange(c *NetworkChange) {
+	st, err := s.store.GetSettings()
+	if err != nil {
+		s.logger.Error("record the pending network change", "err", err)
+		return
+	}
+	var rec *store.PendingNetworkChange
+	if c != nil {
+		req, err := json.Marshal(c.Request)
+		if err != nil {
+			s.logger.Error("record the pending network change", "err", err)
+			return
+		}
+		rec = &store.PendingNetworkChange{ID: c.ID, Interface: c.Interface, Request: req, DNS: c.dns,
+			OldAddresses: c.OldAddresses, NewAddress: c.NewAddress, AppliedAt: c.AppliedAt, Deadline: c.Deadline,
+			By: c.By, Checkpoint: c.checkpoint, BootID: c.bootID}
+	} else if st.NetworkChange == nil {
+		return
+	}
+	st.NetworkChange = rec
+	if err := s.store.SaveSettings(st); err != nil {
+		s.logger.Error("record the pending network change", "err", err)
+	}
+}
+
+// ResumeNetworkChange runs once when velod starts, before it serves the API: a network change
+// that was waiting for confirmation when velod stopped is pending again if NetworkManager still
+// holds its checkpoint, so it can be confirmed or rolled back; otherwise it is recorded as
+// expired (NetworkManager restored the old configuration, or the appliance rebooted).
+func (s *Server) ResumeNetworkChange(ctx context.Context) {
+	st, err := s.store.GetSettings()
+	if err != nil || st.NetworkChange == nil {
+		return
+	}
+	rec := st.NetworkChange
+	c := &NetworkChange{ID: rec.ID, Interface: rec.Interface, OldAddresses: rec.OldAddresses, NewAddress: rec.NewAddress,
+		AppliedAt: rec.AppliedAt, Deadline: rec.Deadline, By: rec.By, State: "PENDING",
+		checkpoint: rec.Checkpoint, dns: rec.DNS, bootID: rec.BootID}
+	reqErr := json.Unmarshal(rec.Request, &c.Request)
+
+	n := s.net
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.pending = c
+	var why string
+	switch {
+	case rec.BootID != s.os.currentBootID():
+		why = "the appliance restarted before it was confirmed, with the previous configuration"
+	case n.clock().After(rec.Deadline.Add(time.Minute)):
+		why = "not confirmed in time: NetworkManager restored the previous configuration"
+	default:
+		cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		exists, err := n.backend.CheckpointExists(cctx, rec.Checkpoint)
+		cancel()
+		switch {
+		case err != nil:
+			// Can't tell: keep it pending; NetworkManager still acts at the deadline.
+			s.logger.Warn("can't check a pending network change's checkpoint", "change", c.ID, "err", err)
+		case !exists:
+			why = "not confirmed in time: NetworkManager restored the previous configuration"
+		}
+	}
+	if why == "" && reqErr != nil {
+		// Without its request the change can't be saved: roll it back now.
+		rctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		err := n.backend.Rollback(rctx, c.checkpoint)
+		cancel()
+		msg := "rolled back when velod restarted: its record was unreadable"
+		if err != nil {
+			msg += " (rolling back failed; NetworkManager restores it at the deadline)"
+		}
+		done := s.finishLocked("ROLLED_BACK", msg)
+		s.logger.Warn("a network change pending when velod stopped was rolled back", "interface", done.Interface, "change", done.ID, "err", reqErr)
+		return
+	}
+	if why != "" {
+		done := s.finishLocked("EXPIRED", why)
+		s.logger.Warn("a network change pending when velod stopped is over", "interface", done.Interface, "change", done.ID, "reason", why)
+		return
+	}
+	go s.watchNetworkChange(c.ID, c.Deadline)
+	s.logger.Warn("a network change is still waiting for confirmation (taken up after velod restarted)",
+		"interface", c.Interface, "change", c.ID, "deadline", c.Deadline, "by", c.By)
+}
+
+// watchNetworkChange notices a change whose checkpoint NetworkManager has already restored.
 func (s *Server) watchNetworkChange(id string, deadline time.Time) {
 	n := s.net
 	// Check a little after the deadline, then until NetworkManager has acted.
@@ -120,7 +211,7 @@ func (s *Server) watchNetworkChange(id string, deadline time.Time) {
 		exists, err := n.backend.CheckpointExists(ctx, c.checkpoint)
 		cancel()
 		if err == nil && !exists {
-			done := n.finishLocked("EXPIRED", "not confirmed in time: NetworkManager restored the previous configuration")
+			done := s.finishLocked("EXPIRED", "not confirmed in time: NetworkManager restored the previous configuration")
 			n.mu.Unlock()
 			s.logger.Warn("network change not confirmed; NetworkManager rolled it back", "interface", done.Interface, "change", done.ID, "by", done.By)
 			return
@@ -248,13 +339,15 @@ func (s *Server) handleUpdateNetworkInterface(w http.ResponseWriter, r *http.Req
 	}
 	now := n.clock()
 	c := &NetworkChange{ID: newChangeID(), Interface: name, Request: req, OldAddresses: cur.Addresses, AppliedAt: now,
-		Deadline: now.Add(timeout), By: subjectFromContext(r.Context()), State: "PENDING", checkpoint: cp, dns: dnsList}
+		Deadline: now.Add(timeout), By: subjectFromContext(r.Context()), State: "PENDING", checkpoint: cp, dns: dnsList,
+		bootID: s.os.currentBootID()}
 	if strings.EqualFold(req.Method, "manual") {
 		if ip, _, err := net.ParseCIDR(strings.TrimSpace(req.Address)); err == nil {
 			c.NewAddress = ip.String()
 		}
 	}
 	n.pending = c
+	s.saveNetworkChange(c)
 	go s.watchNetworkChange(c.ID, c.Deadline)
 	s.logger.Warn("network change applied; it is rolled back unless confirmed", "interface", name, "change", c.ID,
 		"method", req.Method, "deadline", c.Deadline, "by", c.By, "portals_affected", len(portals))
@@ -289,7 +382,7 @@ func (s *Server) handleConfirmNetworkChange(w http.ResponseWriter, r *http.Reque
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 30*time.Second)
 	defer cancel()
 	if exists, err := n.backend.CheckpointExists(ctx, c.checkpoint); err == nil && !exists {
-		done := n.finishLocked("EXPIRED", "not confirmed in time: NetworkManager restored the previous configuration")
+		done := s.finishLocked("EXPIRED", "not confirmed in time: NetworkManager restored the previous configuration")
 		writeError(w, fmt.Errorf("%w: too late: change %s was already rolled back", store.ErrNotFound, done.ID))
 		return
 	}
@@ -302,7 +395,7 @@ func (s *Server) handleConfirmNetworkChange(w http.ResponseWriter, r *http.Reque
 		writeError(w, fmt.Errorf("the change is saved, but committing NetworkManager's checkpoint failed: %w", err))
 		return
 	}
-	done := n.finishLocked("CONFIRMED", "")
+	done := s.finishLocked("CONFIRMED", "")
 	s.logger.Info("network change confirmed", "interface", done.Interface, "change", done.ID, "by", subjectFromContext(r.Context()))
 	writeJSON(w, http.StatusOK, map[string]any{"change": *done})
 }
@@ -331,7 +424,7 @@ func (s *Server) handleRollbackNetworkChange(w http.ResponseWriter, r *http.Requ
 			return
 		}
 	}
-	done := n.finishLocked("ROLLED_BACK", "rolled back by "+subjectFromContext(r.Context()))
+	done := s.finishLocked("ROLLED_BACK", "rolled back by "+subjectFromContext(r.Context()))
 	s.logger.Warn("network change rolled back", "interface", done.Interface, "change", done.ID, "by", subjectFromContext(r.Context()))
 	writeJSON(w, http.StatusOK, map[string]any{"change": *done})
 }

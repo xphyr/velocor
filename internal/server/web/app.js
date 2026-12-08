@@ -813,6 +813,8 @@ async function pool(id) {
       fact("RAID", `${p.raid_level}${p.raid_level !== "RAID1" ? `, ${p.strip_size_kb} KiB strips` : ""}`),
       DURABILITY[p.durability] && fact("Durability", [durabilityPill(p), el("span", { class: "sub" }, DURABILITY[p.durability][2])]),
       scrubFact(p, scrubView),
+      p.last_move && fact("Disk moved", [`Slot ${p.last_move.slot}: ${p.last_move.old_disk_id} is now ${p.last_move.new_disk_id}`,
+        el("span", { class: "sub" }, `Found ${humanTime(p.last_move.at)} in another port or PCIe slot${p.last_move.serial ? ` (serial ${p.last_move.serial})` : ""} and relinked. A disk that moves without being moved may have a cable or backplane problem.`)]),
       fact("Chunk size", humanSize(p.chunk_size_bytes)),
       fact("Array", mono(p.array_name)),
       fact("Thin pool", [mono(p.thin_pool_name), el("span", { class: "sub mono" }, p.thin_pool_uuid)]),
@@ -1102,10 +1104,13 @@ function groupBySnapshot(vgs) {
   return out;
 }
 
-function deleteSnapshotDialog(s) {
+async function deleteSnapshotDialog(s) {
+  const hours = ((await api("/system/snapshot-retention").catch(() => null)) || { hours: 0 }).hours;
   confirmDialog({
     title: `Delete snapshot ${s.name}`,
-    intro: "This can't be undone. If volumes were cloned from it, it disappears now and its data goes once they've been deleted and purged.",
+    intro: hours
+      ? `It's kept for ${retentionText(hours)}: until then an administrator can restore it from Deleted snapshots, and it still takes up its space in the pool. If volumes were cloned from it, it's kept until they're gone too.`
+      : "This can't be undone. If volumes were cloned from it, it disappears now and its data goes once they've been deleted and purged.",
     submit: "Delete snapshot",
     action: () => send("DELETE", "/snapshots/" + encodeURIComponent(s.id)),
     done: () => { notify(`Deleted snapshot ${s.name}.`); rerender(); },
@@ -1148,8 +1153,31 @@ async function createGroupDialog() {
   });
 }
 
+function restoreSnapshotDialog(s) {
+  openDialog({
+    title: `Restore snapshot ${s.name}`,
+    intro: "It comes back as it was deleted (not in a group snapshot any more). If its volume has a snapshot with its name now, give it another name.",
+    submit: "Restore",
+    fields: [{ name: "name", label: "Name", required: true, value: s.name }],
+    action: (x) => send("POST", `/deleted-snapshots/${encodeURIComponent(s.id)}/restore`, x.name === s.name ? {} : { name: x.name }),
+    done: (r) => { notify(`Restored snapshot ${r.snapshot.name}.`); rerender(); },
+  });
+}
+
+function purgeSnapshotDialog(s) {
+  confirmDialog({
+    title: `Purge snapshot ${s.name}`,
+    intro: "This destroys its data now and frees its space. It can't be undone. A snapshot that volumes were cloned from can't be purged until they're gone.",
+    submit: "Purge",
+    confirmText: s.name,
+    action: () => send("DELETE", "/deleted-snapshots/" + encodeURIComponent(s.id)),
+    done: () => { notify(`Purged snapshot ${s.name}.`); rerender(); },
+  });
+}
+
 async function snapshots() {
-  const [items, vols, poolList, vgs] = await Promise.all([list("/snapshots", "snapshots"), list("/volumes", "volumes"), list("/pools", "pools"), list("/volume-group-snapshots", "volume_group_snapshots")]);
+  const [items, vols, poolList, vgs, deleted] = await Promise.all([list("/snapshots", "snapshots"), list("/volumes", "volumes"), list("/pools", "pools"), list("/volume-group-snapshots", "volume_group_snapshots"),
+    list("/deleted-snapshots", "snapshots").catch((err) => { if (err instanceof Unauthorized) throw err; return []; })]);
   const volsById = byId(vols);
   const poolsById = byId(poolList);
   const groupOf = groupBySnapshot(vgs);
@@ -1172,6 +1200,19 @@ async function snapshots() {
       { title: "Taken", cell: (g) => humanTime(g.created_at) },
       { title: "", cell: (g) => el("div", { class: "row-actions" }, can.provision && el("button", { class: "danger-quiet", onclick: () => deleteGroupDialog(g) }, "Delete group")) },
     ], vgs, { empty: "No group snapshots.", state: stateOf("groups") }),
+    deleted.length > 0 && [
+      el("h2", { id: "deleted-snapshots" }, "Deleted snapshots"),
+      el("p", { class: "muted" }, "Deleted snapshots keep their data, and their space in the pool, until they're purged: at the end of the snapshot retention period, once no volume cloned from them is left. An administrator can restore one until then."),
+      table([
+        { title: "Name", cell: (s) => [el("strong", {}, s.name), el("span", { class: "sub mono" }, s.id)], text: (s) => `${s.name} ${s.id}` },
+        { title: "Volume", cell: (s) => (volsById[s.volume_id] ? link(volsById[s.volume_id].name, "volume", s.volume_id) : el("span", { class: "muted" }, "deleted volume")) },
+        { title: "Deleted", cell: (s) => [humanTime(s.deleted_at), s.deleted_by && el("span", { class: "sub" }, `by ${s.deleted_by}`)] },
+        { title: "Purged", cell: (s) => (s.purging ? pill("Purging", "warn") : s.purge_at ? humanTime(s.purge_at) : "when its clones are gone") },
+        { title: "", cell: (s) => el("div", { class: "row-actions" },
+          action(can.admin && !s.purging, { onclick: () => restoreSnapshotDialog(s) }, "Restore"),
+          action(can.admin, { class: "danger-quiet", onclick: () => purgeSnapshotDialog(s) }, "Purge")) },
+      ], deleted, { empty: "No deleted snapshots.", state: stateOf("deleted-snapshots") }),
+    ],
   ];
 }
 
@@ -1708,9 +1749,9 @@ function rebootDialog(hostname) {
 
 async function system() {
   const soft = (err) => { if (err instanceof Unauthorized) throw err; return null; };
-  const [st, os, kopts, containers, rebuild, backups, retention, mon, upg, scrubCfg] = await Promise.all([systemStatus(), slow("/system/os").catch(soft), slow("/system/kernel-options").then((r) => r.init_on_alloc).catch(soft), slow("/system/containers").catch(soft), api("/system/rebuild").catch(soft),
+  const [st, os, kopts, containers, rebuild, backups, retention, mon, upg, scrubCfg, snapRetention] = await Promise.all([systemStatus(), slow("/system/os").catch(soft), slow("/system/kernel-options").then((r) => r.init_on_alloc).catch(soft), slow("/system/containers").catch(soft), api("/system/rebuild").catch(soft),
     can.admin ? api("/system/backups").catch(soft) : null, api("/system/volume-retention").catch(soft), api("/system/monitoring").catch(soft), api("/system/upgrade").catch(soft),
-    api("/system/scrub").then((r) => r.scrub).catch(soft)]);
+    api("/system/scrub").then((r) => r.scrub).catch(soft), api("/system/snapshot-retention").catch(soft)]);
   const ctr = containers || { available: false };
   const rec = st.reconciler || {};
   const dep = (d) => (d ? [mono(d.image || "-"), el("span", { class: "sub" }, [d.version, d.timestamp && humanTime(d.timestamp)].filter(Boolean).join(", "))] : "-");
@@ -1765,9 +1806,15 @@ async function system() {
     ],
     retention && [
       el("div", { class: "section-head" }, el("h2", {}, "Deleted volumes"),
-        action(can.admin, { id: "volume-retention", onclick: () => retentionDialog(retention.hours) }, "Change")),
+        action(can.admin, { id: "volume-retention", onclick: () => retentionDialog("volume", retention.hours) }, "Change")),
       el("p", {}, retention.hours ? `A deleted volume is kept for ${retentionText(retention.hours)}, then purged.` : "Deleted volumes are destroyed at once."),
       el("p", { class: "muted" }, "While kept, a deleted volume can be restored by an administrator, and it still takes up its space in the pool. A change applies to volumes deleted after it."),
+    ],
+    snapRetention && [
+      el("div", { class: "section-head" }, el("h2", {}, "Deleted snapshots"),
+        action(can.admin, { id: "snapshot-retention", onclick: () => retentionDialog("snapshot", snapRetention.hours) }, "Change")),
+      el("p", {}, snapRetention.hours ? `A deleted snapshot is kept for ${retentionText(snapRetention.hours)}, then purged.` : "Deleted snapshots are destroyed at once (or when the last volume cloned from them is gone)."),
+      el("p", { class: "muted" }, "While kept, a deleted snapshot can be restored by an administrator, and it still takes up its space in the pool. Backup tools delete their snapshots routinely, so keeping them costs space. A change applies to snapshots deleted after it."),
     ],
     mon && mon.available && monitoringSection(mon.monitoring),
     backups && backupSection(backups),
@@ -1867,16 +1914,17 @@ function monitoringDialog(enabled) {
   });
 }
 
-function retentionDialog(current) {
+// retentionDialog sets how long deleted volumes or snapshots (kind) are kept.
+function retentionDialog(kind, current) {
   openDialog({
-    title: "Keep deleted volumes",
-    intro: "How long a deleted volume's data is kept, so it can be restored, before it is destroyed. 0 destroys it at once.",
+    title: `Keep deleted ${kind}s`,
+    intro: `How long a deleted ${kind}'s data is kept, so it can be restored, before it is destroyed. 0 destroys it at once.`,
     submit: "Save",
-    fields: [{ name: "hours", label: "Hours (0 to 720)", value: String(current ?? 24), required: true }],
+    fields: [{ name: "hours", label: "Hours (0 to 720)", value: String(current ?? (kind === "volume" ? 24 : 0)), required: true }],
     action: (v) => {
       const n = Number(v.hours);
       if (!Number.isInteger(n) || n < 0 || n > 720) throw new Error("Enter a whole number of hours from 0 to 720.");
-      return send("PUT", "/system/volume-retention", { hours: n });
+      return send("PUT", `/system/${kind}-retention`, { hours: n });
     },
     done: () => { notify("Saved."); rerender(); },
   });

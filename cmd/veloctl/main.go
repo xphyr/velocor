@@ -340,7 +340,7 @@ func runToken(cfg *cliConfig, args []string) error {
 
 func runSystem(cfg *cliConfig, args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("subcommand required: status | os | reconcile | iostats | upgrade | rollback | reboot | containers | kernel-options | rebuild | scrub | volume-retention | monitoring | network | backup | backups | restore")
+		return fmt.Errorf("subcommand required: status | os | reconcile | iostats | upgrade | rollback | reboot | containers | kernel-options | rebuild | scrub | volume-retention | snapshot-retention | monitoring | network | backup | backups | restore")
 	}
 	switch args[0] {
 	case "backup", "backups", "restore":
@@ -404,16 +404,17 @@ func runSystem(cfg *cliConfig, args []string) error {
 	case "scrub":
 		return runSystemScrub(cfg, args[1:])
 
-	case "volume-retention":
-		fs := flag.NewFlagSet("system volume-retention", flag.ExitOnError)
-		hours := fs.Int("hours", -1, "Keep deleted volumes this many hours before purging them (0 = delete at once); applies to volumes deleted afterwards. Omit to show the current setting")
+	case "volume-retention", "snapshot-retention":
+		kind := strings.TrimSuffix(args[0], "-retention") + "s"
+		fs := flag.NewFlagSet("system "+args[0], flag.ExitOnError)
+		hours := fs.Int("hours", -1, "Keep deleted "+kind+" this many hours before purging them (0 = delete at once); applies to "+kind+" deleted afterwards. Omit to show the current setting")
 		_ = fs.Parse(args[1:])
 		var resp map[string]any
 		var err error
 		if *hours < 0 {
-			resp, err = cfg.request("GET", "/api/v1/system/volume-retention", nil)
+			resp, err = cfg.request("GET", "/api/v1/system/"+args[0], nil)
 		} else {
-			resp, err = cfg.request("PUT", "/api/v1/system/volume-retention", map[string]any{"hours": *hours})
+			resp, err = cfg.request("PUT", "/api/v1/system/"+args[0], map[string]any{"hours": *hours})
 		}
 		if err != nil {
 			return err
@@ -422,9 +423,9 @@ func runSystem(cfg *cliConfig, args []string) error {
 			return printJSON(resp)
 		}
 		if h := uint64FromAny(resp["hours"]); h == 0 {
-			fmt.Println("Deleted volumes: deleted at once")
+			fmt.Printf("Deleted %s: deleted at once\n", kind)
 		} else {
-			fmt.Printf("Deleted volumes: kept %d hours before they are purged\n", h)
+			fmt.Printf("Deleted %s: kept %d hours before they are purged\n", kind, h)
 		}
 		return nil
 
@@ -1248,7 +1249,7 @@ func runVolume(cfg *cliConfig, args []string) error {
 
 func runSnapshot(cfg *cliConfig, args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("subcommand required: list | create | clone | allocated-blocks | changed-blocks | delete")
+		return fmt.Errorf("subcommand required: list | create | clone | allocated-blocks | changed-blocks | delete | deleted | restore | purge")
 	}
 	switch args[0] {
 	case "allocated-blocks":
@@ -1311,11 +1312,12 @@ func runSnapshot(cfg *cliConfig, args []string) error {
 		fs := flag.NewFlagSet("snapshot clone", flag.ExitOnError)
 		snapID := fs.String("snapshot", "", "Snapshot ID")
 		name := fs.String("name", "", "Clone volume name")
+		protect := fs.Bool("protect", false, "Refuse deletion of the clone until an administrator turns protection off")
 		_ = fs.Parse(args[1:])
 		if *snapID == "" || *name == "" {
 			return fmt.Errorf("--snapshot and --name are required")
 		}
-		resp, err := cfg.request("POST", "/api/v1/snapshots/"+*snapID+":clone", map[string]any{"clone_name": *name})
+		resp, err := cfg.request("POST", "/api/v1/snapshots/"+*snapID+":clone", map[string]any{"clone_name": *name, "deletion_protection": *protect})
 		if err != nil {
 			return err
 		}
@@ -1330,6 +1332,55 @@ func runSnapshot(cfg *cliConfig, args []string) error {
 			return err
 		}
 		fmt.Printf("Deleted snapshot %s\n", args[1])
+		return nil
+
+	case "deleted":
+		resp, err := cfg.request("GET", "/api/v1/deleted-snapshots", nil)
+		if err != nil {
+			return err
+		}
+		if cfg.jsonOutput {
+			return printJSON(resp)
+		}
+		tw := newTabWriter()
+		fmt.Fprintln(tw, "ID\tNAME\tVOLUME\tDELETED\tBY\tPURGE AT")
+		for _, s := range sliceOfMaps(resp["snapshots"]) {
+			purge := strOrEmpty(s["purge_at"])
+			if purge == "" {
+				purge = "when its clones are gone"
+			}
+			fmt.Fprintf(tw, "%v\t%v\t%v\t%v\t%v\t%v\n", s["id"], s["name"], s["volume_id"], s["deleted_at"], s["deleted_by"], purge)
+		}
+		return tw.Flush()
+
+	case "restore":
+		fs := flag.NewFlagSet("snapshot restore", flag.ExitOnError)
+		name := fs.String("name", "", "Restore under this name (if the old one has been reused)")
+		_ = fs.Parse(args[1:])
+		if fs.NArg() != 1 {
+			return fmt.Errorf("usage: veloctl snapshot restore [--name <new-name>] <snapshot-id>")
+		}
+		var body map[string]any
+		if *name != "" {
+			body = map[string]any{"name": *name}
+		}
+		resp, err := cfg.request("POST", "/api/v1/deleted-snapshots/"+url.PathEscape(fs.Arg(0))+"/restore", body)
+		if err != nil {
+			return err
+		}
+		return printJSON(resp)
+
+	case "purge":
+		fs := flag.NewFlagSet("snapshot purge", flag.ExitOnError)
+		yes := fs.Bool("yes", false, "Confirm: the snapshot's data is destroyed and can't be recovered")
+		_ = fs.Parse(args[1:])
+		if fs.NArg() != 1 || !*yes {
+			return fmt.Errorf("usage: veloctl snapshot purge --yes <snapshot-id> (destroys a deleted snapshot's data now)")
+		}
+		if _, err := cfg.request("DELETE", "/api/v1/deleted-snapshots/"+url.PathEscape(fs.Arg(0)), nil); err != nil {
+			return err
+		}
+		fmt.Printf("Purged snapshot %s\n", fs.Arg(0))
 		return nil
 
 	default:

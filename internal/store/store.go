@@ -71,8 +71,9 @@ type Store interface {
 	ReplacePoolMember(poolID string, slot int, newDiskID string) (*Pool, error)
 	// ReleasePoolDisk unbinds a detached disk from its pool.
 	ReleasePoolDisk(poolID, diskID string) (*Pool, error)
-	// RelinkPoolMember moves a member to the record of the same disk under a new ID.
-	RelinkPoolMember(poolID, oldDiskID, newDiskID string) (*Pool, error)
+	// RelinkPoolMember moves a member to the record of the same disk under a new ID, and
+	// records the move (Pool.LastMove) at the given time.
+	RelinkPoolMember(poolID, oldDiskID, newDiskID string, at time.Time) (*Pool, error)
 	GetSettings() (*Settings, error)
 	SaveSettings(st *Settings) error
 	// GetScrubRecord returns a pool's scrub record (ErrNotFound if it was never scrubbed).
@@ -96,11 +97,15 @@ type Store interface {
 	TrashVolume(id string, now, purgeAt time.Time, by string) (*Volume, error)
 	// RestoreVolume undoes TrashVolume, optionally under a new name.
 	RestoreVolume(id, newName string) (*Volume, error)
-	// DeferSnapshotDelete marks a snapshot that clones depend on as deleted (true); false
-	// means nothing depends on it and the caller deletes it now.
-	DeferSnapshotDelete(id string, now time.Time, by string) (bool, error)
-	// PurgeableSnapshot reports whether a deleted snapshot no longer has dependent clones.
-	PurgeableSnapshot(id string) (bool, error)
+	// DeferSnapshotDelete marks a snapshot deleted but keeps it, until purgeAt and while
+	// clones depend on it (true); false means there is nothing to wait for and the caller
+	// deletes it now.
+	DeferSnapshotDelete(id string, now, purgeAt time.Time, by string) (bool, error)
+	// StartSnapshotPurge marks a deleted snapshot as being purged (ErrNotDue before its
+	// retention ends by due, ErrInUse while clones depend on it).
+	StartSnapshotPurge(id string, due time.Time) (*Snapshot, error)
+	// RestoreSnapshot undoes a deferred delete, optionally under a new name.
+	RestoreSnapshot(id, newName string) (*Snapshot, error)
 
 	// Snapshots
 	CreateSnapshot(snap *Snapshot) error

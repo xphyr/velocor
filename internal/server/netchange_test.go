@@ -178,3 +178,77 @@ func TestNetworkChangeGuards(t *testing.T) {
 		t.Fatalf("after a failed apply: pending %v, rollbacks %v", got["pending_change"], nm.rolledBack)
 	}
 }
+
+// restartVelod gives h a new Server on the same database and NetworkManager, as after velod
+// restarts (bootID is the kernel's boot ID it sees).
+func restartVelod(t *testing.T, h *harness, nm *fakeNM, bootID string) *Server {
+	t.Helper()
+	old := h.srv
+	srv := New(h.st, h.fake, nil, old.auth, h.rec, nil)
+	srv.os.reboot = func() { t.Log("reboot requested (fake)") }
+	srv.os.bootID = func() string { return bootID }
+	srv.net.backend = nm
+	srv.netQuery = old.netQuery
+	srv.ResumeNetworkChange(context.Background())
+	h.srv = srv
+	h.ts.Config.Handler = srv.Handler()
+	return srv
+}
+
+func TestNetworkChangeSurvivesVelodRestart(t *testing.T) {
+	h, nm, srv := netHarness(t)
+	srv.os.bootID = func() string { return "boot-1" }
+	change := map[string]any{"method": "manual", "address": "192.0.2.20/24", "gateway": "192.0.2.1", "dns": "192.0.2.53"}
+	id := h.expect(h.do("PUT", "/api/v1/system/network/interfaces/mgmt0", h.admin, change))(http.StatusAccepted)["pending"].(map[string]any)["id"].(string)
+
+	// velod restarts during the window; NetworkManager still holds the checkpoint.
+	restartVelod(t, h, nm, "boot-1")
+	got := h.expect(h.do("GET", "/api/v1/system/network", h.admin, nil))(http.StatusOK)
+	p, _ := got["pending_change"].(map[string]any)
+	if p == nil || p["id"] != id || p["new_address"] != "192.0.2.20" || p["by"] != "admin" {
+		t.Fatalf("after the restart: pending %v", got["pending_change"])
+	}
+	done := h.expect(h.do("POST", "/api/v1/system/network/confirm", h.admin, map[string]any{"id": id}))(http.StatusOK)["change"].(map[string]any)
+	if done["state"] != "CONFIRMED" || len(nm.committed) != 1 || nm.applied[len(nm.applied)-1] != "mgmt0 saved manual" {
+		t.Fatalf("confirm after the restart: %v, committed %v, applied %v", done, nm.committed, nm.applied)
+	}
+	if st, _ := h.st.GetSettings(); st.NetworkChange != nil {
+		t.Fatalf("the confirmed change is still recorded: %+v", st.NetworkChange)
+	}
+	// Nothing pending: a restart finds nothing.
+	restartVelod(t, h, nm, "boot-1")
+	if got := h.expect(h.do("GET", "/api/v1/system/network", h.admin, nil))(http.StatusOK); got["pending_change"] != nil {
+		t.Fatalf("pending after a clean restart: %v", got["pending_change"])
+	}
+}
+
+func TestNetworkChangeOverWhileVelodWasDown(t *testing.T) {
+	for _, tc := range []struct {
+		name, boot string
+		expire     bool
+		want       string
+	}{
+		{"expired", "boot-1", true, "NetworkManager restored"},
+		{"rebooted", "boot-2", false, "appliance restarted"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, nm, srv := netHarness(t)
+			srv.os.bootID = func() string { return "boot-1" }
+			id := h.expect(h.do("PUT", "/api/v1/system/network/interfaces/mgmt0", h.admin, map[string]any{"method": "dhcp", "mtu": 1400}))(http.StatusAccepted)["pending"].(map[string]any)["id"].(string)
+			if tc.expire {
+				nm.expire()
+			}
+			restartVelod(t, h, nm, tc.boot)
+			got := h.expect(h.do("GET", "/api/v1/system/network", h.admin, nil))(http.StatusOK)
+			last, _ := got["last_change"].(map[string]any)
+			if got["pending_change"] != nil || last == nil || last["id"] != id || last["state"] != "EXPIRED" ||
+				!strings.Contains(fmt.Sprint(last["message"]), tc.want) {
+				t.Fatalf("pending %v, last %v: want it EXPIRED (%q)", got["pending_change"], last, tc.want)
+			}
+			if st, _ := h.st.GetSettings(); st.NetworkChange != nil {
+				t.Fatalf("the finished change is still recorded")
+			}
+			h.expect(h.do("POST", "/api/v1/system/network/confirm", h.admin, map[string]any{"id": id}))(http.StatusNotFound)
+		})
+	}
+}

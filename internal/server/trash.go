@@ -216,3 +216,100 @@ func (s *Server) handlePutVolumeRetention(w http.ResponseWriter, r *http.Request
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"hours": h})
 }
+
+// Deleted snapshots are kept the same way when a snapshot retention period is set (none by
+// default: backup tools delete snapshots routinely, and kept ones hold pool space).
+
+func (s *Server) snapshotRetention() time.Duration {
+	st, err := s.store.GetSettings()
+	if err != nil {
+		return 0
+	}
+	return st.SnapshotRetention()
+}
+
+// handleListDeletedSnapshots: GET /api/v1/deleted-snapshots[?pool_id=&volume_id=].
+func (s *Server) handleListDeletedSnapshots(w http.ResponseWriter, r *http.Request) {
+	snaps, err := s.store.ListSnapshots(r.URL.Query().Get("pool_id"), r.URL.Query().Get("volume_id"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	out := []*store.Snapshot{}
+	for _, sn := range snaps {
+		if sn.Deleted() {
+			out = append(out, sn)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"snapshots": out, "retention_hours": s.snapshotRetention().Hours()})
+}
+
+// handleRestoreSnapshot: POST /api/v1/deleted-snapshots/{id}/restore {name?}.
+func (s *Server) handleRestoreSnapshot(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name string `json:"name"`
+	}
+	if err := decodeOptionalJSON(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	if req.Name != "" {
+		if err := validateDisplayName("snapshot", req.Name); err != nil {
+			writeError(w, err)
+			return
+		}
+	}
+	snap, err := s.store.RestoreSnapshot(r.PathValue("id"), req.Name)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	s.logger.Info("deleted snapshot restored", "snapshot", snap.ID, "name", snap.Name, "by", subjectFromContext(r.Context()))
+	writeJSON(w, http.StatusOK, map[string]any{"snapshot": snap})
+}
+
+// handlePurgeSnapshot: DELETE /api/v1/deleted-snapshots/{id}, which deletes a deleted
+// snapshot's data now instead of at the end of the retention period (refused while volumes
+// cloned from it depend on it).
+func (s *Server) handlePurgeSnapshot(w http.ResponseWriter, r *http.Request) {
+	snap, err := s.store.StartSnapshotPurge(r.PathValue("id"), time.Time{})
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if err := s.purgeSnapshot(r.Context(), snap); err != nil {
+		writeError(w, err)
+		return
+	}
+	s.logger.Warn("deleted snapshot purged", "snapshot", snap.ID, "name", snap.Name, "by", subjectFromContext(r.Context()))
+	writeJSON(w, http.StatusOK, map[string]any{})
+}
+
+// handleGetSnapshotRetention / handlePutSnapshotRetention: GET|PUT
+// /api/v1/system/snapshot-retention {hours} (0 = delete snapshots at once). A change applies
+// to snapshots deleted afterwards.
+func (s *Server) handleGetSnapshotRetention(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"hours": s.snapshotRetention().Hours()})
+}
+
+func (s *Server) handlePutSnapshotRetention(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Hours *uint32 `json:"hours"`
+	}
+	if err := decodeJSON(r, &req); err != nil || req.Hours == nil || *req.Hours > store.MaxVolumeRetentionHours {
+		writeError(w, fmt.Errorf("%w: body must be {\"hours\": 0..%d} (0 = delete snapshots at once)", store.ErrInvalidArgument, store.MaxVolumeRetentionHours))
+		return
+	}
+	st, err := s.store.GetSettings()
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	h := *req.Hours
+	st.SnapshotRetentionHours = &h
+	if err := s.store.SaveSettings(st); err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"hours": h})
+}

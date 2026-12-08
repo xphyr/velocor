@@ -221,6 +221,22 @@ tests:
               description: "2 new media/data-integrity errors in the last hour."
       - {eval_time: 4m, alertname: VelocorDiskFailed, exp_alerts: []}
 
+  # A pool member relinked under a new disk ID warns for a day (docs/review-history.md P1-14).
+  - interval: 1h
+    input_series:
+      - series: 'velocor_pool_member_moved_timestamp_seconds{instance="a",pool="p1",slot="1",old_disk="nvme-0000-03-00-0",disk="nvme-0000-05-00-0"}'
+        values: '_ 3600x30'
+    alert_rule_test:
+      - {eval_time: 0h, alertname: VelocorPoolMemberMoved, exp_alerts: []}
+      - eval_time: 2h
+        alertname: VelocorPoolMemberMoved
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: a, pool: p1, slot: "1", old_disk: nvme-0000-03-00-0, disk: nvme-0000-05-00-0}
+            exp_annotations:
+              summary: "A disk of pool p1 came back under a new ID (nvme-0000-05-00-0, was nvme-0000-03-00-0)"
+              description: "The disk in RAID slot 1 was found in another port or PCIe slot and relinked, so the pool came back by itself. Check it was moved on purpose: a disk that moves by itself may have a cable or backplane problem. Clears after 24 hours."
+      - {eval_time: 26h, alertname: VelocorPoolMemberMoved, exp_alerts: []}
+
   # Scrub findings (docs/review-history.md P2-2).
   - interval: 1m
     input_series:

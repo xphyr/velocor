@@ -111,6 +111,11 @@ func (s *ControllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 	}
 	defer unlock()
 
+	protect, err := deletionProtection(req.GetParameters())
+	if err != nil {
+		return nil, err
+	}
+
 	// Check the portals now, so a class that can't be published fails at provisioning with a
 	// message, not later on every node that tries to use the volume.
 	if err := s.checkPortals(ctx, req.GetParameters()); err != nil {
@@ -141,7 +146,7 @@ func (s *ControllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 
 	var vol *store.Volume
 	if src := req.GetVolumeContentSource(); src != nil {
-		vol, err = s.createFromSource(ctx, req.GetName(), uint64(reqBytes), src)
+		vol, err = s.createFromSource(ctx, req.GetName(), uint64(reqBytes), src, protect)
 		if err != nil {
 			return nil, err
 		}
@@ -155,6 +160,8 @@ func (s *ControllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 			PoolID:    poolID,
 			SizeBytes: uint64(reqBytes),
 			Labels:    map[string]string{"csi.velocor.io/provisioned": "true"},
+
+			DeletionProtection: protect,
 		})
 		if err != nil {
 			return nil, mapAPIError(err)
@@ -164,6 +171,23 @@ func (s *ControllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 	return &csi.CreateVolumeResponse{
 		Volume: toCSIVolume(vol, req.GetParameters(), req.GetVolumeContentSource()),
 	}, nil
+}
+
+// paramDeletionProtection is the StorageClass parameter that creates the class's volumes with
+// deletion protection: deleting their PVs is refused (and retried by the provisioner) until an
+// administrator turns the protection off in Velocor.
+const paramDeletionProtection = "deletionProtection"
+
+func deletionProtection(params map[string]string) (bool, error) {
+	v := strings.TrimSpace(params[paramDeletionProtection])
+	if v == "" {
+		return false, nil
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		return false, status.Errorf(codes.InvalidArgument, "StorageClass parameter %q must be true or false, not %q", paramDeletionProtection, v)
+	}
+	return b, nil
 }
 
 // clonedFrom reports whether createFromSource made v from src.
@@ -177,7 +201,7 @@ func clonedFrom(v *store.Volume, src *csi.VolumeContentSource) bool {
 	return false
 }
 
-func (s *ControllerServer) createFromSource(ctx context.Context, name string, reqBytes uint64, src *csi.VolumeContentSource) (*store.Volume, error) {
+func (s *ControllerServer) createFromSource(ctx context.Context, name string, reqBytes uint64, src *csi.VolumeContentSource, protect bool) (*store.Volume, error) {
 	switch t := src.GetType().(type) {
 	case *csi.VolumeContentSource_Snapshot:
 		snapID := t.Snapshot.GetSnapshotId()
@@ -187,7 +211,7 @@ func (s *ControllerServer) createFromSource(ctx context.Context, name string, re
 		if _, err := s.client.GetSnapshot(ctx, snapID); err != nil {
 			return nil, mapAPIError(err)
 		}
-		vol, err := s.client.CloneSnapshot(ctx, snapID, name, map[string]string{"csi.velocor.io/provisioned": "true"})
+		vol, err := s.client.CloneSnapshot(ctx, snapID, name, map[string]string{"csi.velocor.io/provisioned": "true"}, protect)
 		if err != nil {
 			return nil, mapAPIError(err)
 		}
@@ -215,11 +239,11 @@ func (s *ControllerServer) createFromSource(ctx context.Context, name string, re
 		vol, err := s.client.CloneSnapshot(ctx, snap.ID, name, map[string]string{
 			"csi.velocor.io/provisioned": "true",
 			labelCSISourceVolume:         srcVolID,
-		})
+		}, protect)
 		if err != nil {
 			// Don't keep the intermediate snapshot: a retry takes a new one. (If the clone was made
 			// after all, deleting it waits for the clone.)
-			if derr := s.client.DeleteSnapshot(context.WithoutCancel(ctx), snap.ID); derr != nil && !isNotFoundErr(derr) {
+			if derr := s.client.DeleteStepSnapshot(context.WithoutCancel(ctx), snap.ID); derr != nil && !isNotFoundErr(derr) {
 				log.Printf("clone of volume %s: snapshot %s left behind: %v", srcVolID, snap.ID, derr)
 			}
 			return nil, mapAPIError(err)
@@ -270,7 +294,7 @@ func (s *ControllerServer) DeleteVolume(ctx context.Context, req *csi.DeleteVolu
 					}
 				}
 				if !inUse {
-					_ = s.client.DeleteSnapshot(ctx, sn.ID)
+					_ = s.client.DeleteStepSnapshot(ctx, sn.ID)
 				}
 			}
 		}

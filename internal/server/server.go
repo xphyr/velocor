@@ -270,6 +270,9 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/v1/deleted-volumes", s.withAuth(store.RoleReadOnly, s.handleListDeletedVolumes))
 	s.mux.HandleFunc("POST /api/v1/deleted-volumes/{id}/restore", s.withAuth(store.RoleAdmin, s.handleRestoreVolume))
 	s.mux.HandleFunc("DELETE /api/v1/deleted-volumes/{id}", s.withAuth(store.RoleAdmin, s.handlePurgeVolume))
+	s.mux.HandleFunc("GET /api/v1/deleted-snapshots", s.withAuth(store.RoleReadOnly, s.handleListDeletedSnapshots))
+	s.mux.HandleFunc("POST /api/v1/deleted-snapshots/{id}/restore", s.withAuth(store.RoleAdmin, s.handleRestoreSnapshot))
+	s.mux.HandleFunc("DELETE /api/v1/deleted-snapshots/{id}", s.withAuth(store.RoleAdmin, s.handlePurgeSnapshot))
 	s.mux.HandleFunc("GET /api/v1/system/monitoring", s.withAuth(store.RoleReadOnly, s.handleGetMonitoring))
 	s.mux.HandleFunc("GET /api/v1/monitoring/alerts", s.withAuth(store.RoleReadOnly, s.handleListAlerts))
 	s.mux.HandleFunc("POST /api/v1/monitoring/silences", s.withAuth(store.RoleAdmin, s.handleCreateSilence))
@@ -282,6 +285,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("PUT /api/v1/system/monitoring", s.withAuth(store.RoleAdmin, s.handlePutMonitoring))
 	s.mux.HandleFunc("GET /api/v1/system/volume-retention", s.withAuth(store.RoleReadOnly, s.handleGetVolumeRetention))
 	s.mux.HandleFunc("PUT /api/v1/system/volume-retention", s.withAuth(store.RoleAdmin, s.handlePutVolumeRetention))
+	s.mux.HandleFunc("GET /api/v1/system/snapshot-retention", s.withAuth(store.RoleReadOnly, s.handleGetSnapshotRetention))
+	s.mux.HandleFunc("PUT /api/v1/system/snapshot-retention", s.withAuth(store.RoleAdmin, s.handlePutSnapshotRetention))
 
 	s.mux.HandleFunc("GET /api/v1/snapshots", s.withAuth(store.RoleReadOnly, s.handleListSnapshots))
 	s.mux.HandleFunc("GET /api/v1/snapshots/", s.withAuth(store.RoleReadOnly, s.handleSnapshotGetOrBlocks))

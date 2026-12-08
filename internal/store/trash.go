@@ -114,12 +114,22 @@ func errVolumeDeleted(vol *Volume) error {
 	return fmt.Errorf("%w: volume %s is deleted (restore it first)", ErrNotFound, vol.ID)
 }
 
-// DeferSnapshotDelete handles deleting a snapshot that cloned volumes depend on (live ones,
-// or deleted ones waiting to be purged): it is marked deleted and hidden, and the reconciler
-// deletes it once nothing depends on it (PurgeableSnapshot). It returns false, changing
-// nothing, when no volume depends on the snapshot: the caller deletes it now. A snapshot that
-// is already deleted returns true.
-func (s *BoltStore) DeferSnapshotDelete(id string, now time.Time, by string) (bool, error) {
+// SnapshotRetention is how long deleted snapshots are kept before they are purged; 0 (the
+// default) means they are deleted at once unless volumes cloned from them depend on them.
+func (st *Settings) SnapshotRetention() time.Duration {
+	if st == nil || st.SnapshotRetentionHours == nil {
+		return 0
+	}
+	return time.Duration(*st.SnapshotRetentionHours) * time.Hour
+}
+
+// DeferSnapshotDelete handles deleting a snapshot that is to be kept: until purgeAt (its
+// retention period, when purgeAt is after now) and while cloned volumes depend on it (live
+// ones, or deleted ones waiting to be purged). It is marked deleted and hidden, and the
+// reconciler deletes it once both are over (StartSnapshotPurge). It returns false, changing
+// nothing, when there is nothing to wait for: the caller deletes it now. A snapshot that is
+// already deleted returns true.
+func (s *BoltStore) DeferSnapshotDelete(id string, now, purgeAt time.Time, by string) (bool, error) {
 	deferred := false
 	err := s.db.Update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketSnapshots)
@@ -131,31 +141,96 @@ func (s *BoltStore) DeferSnapshotDelete(id string, now time.Time, by string) (bo
 			deferred = true
 			return nil
 		}
-		dependents, err := snapshotDependentsTx(tx, id)
-		if err != nil || dependents == 0 {
-			return err
+		keep := purgeAt.After(now)
+		if !keep {
+			dependents, err := snapshotDependentsTx(tx, id)
+			if err != nil || dependents == 0 {
+				return err
+			}
 		}
 		now := now.UTC()
 		snap.DeletedAt, snap.DeletedBy = &now, by
+		if keep {
+			p := purgeAt.UTC()
+			snap.PurgeAt = &p
+		}
 		deferred = true
 		return putJSON(b, []byte(id), &snap)
 	})
 	return deferred, err
 }
 
-// PurgeableSnapshot reports whether a deleted snapshot no longer has volumes depending on it.
-func (s *BoltStore) PurgeableSnapshot(id string) (bool, error) {
-	ok := false
-	err := s.db.View(func(tx *bolt.Tx) error {
-		var snap Snapshot
-		if err := getJSON(tx.Bucket(bucketSnapshots), []byte(id), &snap); err != nil {
+// StartSnapshotPurge marks a deleted snapshot as being purged, so it can no longer be
+// restored, and returns it. It refuses (ErrInUse) while volumes cloned from it depend on it.
+// With due set, only a snapshot whose retention ended by then qualifies (else ErrNotDue).
+// Callers then delete its data and its record (DeleteSnapshot).
+func (s *BoltStore) StartSnapshotPurge(id string, due time.Time) (*Snapshot, error) {
+	var snap Snapshot
+	err := s.db.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketSnapshots)
+		if err := getJSON(b, []byte(id), &snap); err != nil {
 			return err
 		}
+		if !snap.Deleted() {
+			return fmt.Errorf("%w: snapshot %s is not deleted; delete it first", ErrInvalidArgument, id)
+		}
+		if !due.IsZero() && snap.PurgeAt != nil && snap.PurgeAt.After(due) {
+			return ErrNotDue
+		}
 		n, err := snapshotDependentsTx(tx, id)
-		ok = snap.Deleted() && n == 0
-		return err
+		if err != nil {
+			return err
+		}
+		if n > 0 {
+			return fmt.Errorf("%w: %d volume(s) cloned from snapshot %s depend on it; it is purged when they are gone", ErrInUse, n, id)
+		}
+		snap.Purging = true
+		return putJSON(b, []byte(id), &snap)
 	})
-	return ok, err
+	if err != nil {
+		return nil, err
+	}
+	return &snap, nil
+}
+
+// RestoreSnapshot brings a deleted snapshot back, under newName if given (its own name may
+// have been reused since by another snapshot of the same volume).
+func (s *BoltStore) RestoreSnapshot(id, newName string) (*Snapshot, error) {
+	var snap Snapshot
+	err := s.db.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketSnapshots)
+		if err := getJSON(b, []byte(id), &snap); err != nil {
+			return err
+		}
+		if !snap.Deleted() {
+			return fmt.Errorf("%w: snapshot %s is not deleted", ErrInvalidArgument, id)
+		}
+		if snap.Purging {
+			return fmt.Errorf("%w: snapshot %s is being purged", ErrInUse, id)
+		}
+		if newName != "" {
+			snap.Name = newName
+		}
+		err := b.ForEach(func(_, v []byte) error {
+			var other Snapshot
+			if err := json.Unmarshal(v, &other); err != nil {
+				return err
+			}
+			if other.ID != id && !other.Deleted() && other.VolumeID == snap.VolumeID && other.Name == snap.Name {
+				return fmt.Errorf("%w: snapshot %s of volume %s exists; restore under another name", ErrAlreadyExists, snap.Name, snap.VolumeID)
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		snap.DeletedAt, snap.PurgeAt, snap.DeletedBy = nil, nil, ""
+		return putJSON(b, []byte(id), &snap)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &snap, nil
 }
 
 // snapshotDependentsTx counts the volumes (deleted or not) cloned from a snapshot.

@@ -228,6 +228,35 @@ How things are tested: [testing.md](testing.md).
   (Array.Resync) and the pool's status message says so with its progress (the pool stays
   ONLINE); scrubs wait and growing is refused meanwhile. Checked with the resync slowed to
   1 MB/s: message shown and cleared after, a scrub refused, no host errors. cf900fb.
+- **P1-3 (rest). A pending network change was forgotten when velod restarted** during its
+  confirmation window: NetworkManager still rolled it back, but nobody could confirm it any
+  more. The pending change is now kept in the database; at start velod takes it up again while
+  NetworkManager still holds its checkpoint (same boot), else records it EXPIRED with the
+  reason. Lab (P0-1 VM, MTU change on a SAN interface): before, after a velod restart nothing
+  was pending while NetworkManager's checkpoint was; now a change was confirmed after a restart
+  (and saved), an unconfirmed one expired at its deadline, and one left pending over a reboot
+  showed as expired ("the appliance restarted"). c3591e7.
+- **P1-4 (rest). Deletion protection for CSI volumes, and deleted snapshots kept.** The
+  StorageClass parameter `deletionProtection` creates volumes with deletion protection, and
+  clones of snapshots and of volumes too (the clone API takes `deletion_protection`). Deleted
+  snapshots can be kept for a retention period (`/system/snapshot-retention`, default 0:
+  backup tools delete snapshots routinely and kept ones hold space): hidden, restorable
+  (`/deleted-snapshots`), purged by the reconciler when it ends and no clone depends on them.
+  The CSI driver's clone-step snapshots skip it (`?retain=false`). veloctl and UI for both.
+  Lab (multipath node's k3s with the upstream snapshot controller, P0-1 VM): a protected class's
+  volume and both kinds of clone came out protected; deleting a PVC left its PV Released with
+  the protection message until protection was turned off, then the retry deleted it; with 1 h
+  retention two deleted VolumeSnapshots were kept, one restored and cloned, then purged early;
+  the clone-step snapshot was kept only for its deleted clone. c3591e7.
+- **P1-14 (rest). NVMe drives moved to another PCIe slot weren't relinked** (their ID is the
+  slot's address), and a relink was only a log line. NVMe members are now relinked like SSDs,
+  also when another drive sits in the old slot (its ID then names a drive that isn't a member).
+  A relink is recorded on the pool (`last_move`, shown on its page), exported as
+  `velocor_pool_member_moved_timestamp_seconds` and raises `VelocorPoolMemberMoved` for a day.
+  Lab (P0-1 VM, NVMe drives on PCIe root ports): an nvmepool member moved to another root port
+  came back ONLINE by itself within a second of velod starting, the alert fired; moved back with
+  an unused drive put into the slot it left, it was relinked again and that drive stayed free.
+  c3591e7.
 - **iSCSI node records of other hosts' volumes piled up on the nodes** (found 2026-12-07). A
   SendTargets discovery lists every target the portal offers and makes a node record of each;
   the node never logged in to them, so nothing deleted them (NVW's nodes held 17-28 such targets,

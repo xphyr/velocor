@@ -46,33 +46,37 @@ func (r *Reconciler) purgeDeletedVolumes(ctx context.Context, p *pass, poolOnlin
 	}
 }
 
-// purgeDeletedSnapshots deletes snapshots that were deleted while clones depended on them,
-// once no volume (live or deleted) is cloned from them any more.
+// purgeDeletedSnapshots deletes deleted snapshots whose retention period has ended and on
+// which no volume (live or deleted) cloned from them depends any more.
 func (r *Reconciler) purgeDeletedSnapshots(ctx context.Context, p *pass, poolOnline map[string]bool) {
 	snaps, err := r.store.ListSnapshots("", "")
 	if err != nil {
 		p.errs = append(p.errs, fmt.Sprintf("list snapshots: %v", err))
 		return
 	}
+	now := r.clock()
 	for _, sn := range snaps {
-		if !sn.Deleted() || !poolOnline[sn.PoolID] {
+		if !sn.Deleted() || !poolOnline[sn.PoolID] || (sn.PurgeAt != nil && sn.PurgeAt.After(now)) {
 			continue
 		}
-		if ok, err := r.store.PurgeableSnapshot(sn.ID); err != nil || !ok {
-			continue
-		}
-		err := r.dp.DeleteVolume(ctx, sn.UUID)
-		if dataplane.IsNotFound(err) {
-			err = nil
+		snap, err := r.store.StartSnapshotPurge(sn.ID, now)
+		if errors.Is(err, store.ErrNotDue) || errors.Is(err, store.ErrInUse) || errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidArgument) {
+			continue // clones still depend on it, or restored or purged since the listing
 		}
 		if err == nil {
-			err = r.store.DeleteSnapshot(sn.ID)
+			err = r.dp.DeleteVolume(ctx, snap.UUID)
+			if dataplane.IsNotFound(err) {
+				err = nil
+			}
+		}
+		if err == nil {
+			err = r.store.DeleteSnapshot(snap.ID)
 		}
 		if err != nil {
 			p.errs = append(p.errs, fmt.Sprintf("purge deleted snapshot %s: %v", sn.ID, err))
 			continue
 		}
-		r.logger.Info("deleted snapshot purged: no volume depends on it any more",
+		r.logger.Info("deleted snapshot purged: its retention period ended and no volume depends on it",
 			"snapshot", sn.ID, "name", sn.Name, "deleted_at", sn.DeletedAt, "deleted_by", sn.DeletedBy)
 	}
 }

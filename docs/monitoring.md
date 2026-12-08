@@ -107,6 +107,7 @@ selector plus an `Endpoints` and a `ServiceMonitor`) with `job: velocor`, the to
 | `VelocorRebuildStalled` | warning | A rebuild has made no progress for two hours |
 | `VelocorPoolMetadataCopyFailing` | warning | The on-pool copy of the database can't be written for 30 minutes |
 | `VelocorScrubRepaired` | warning | The current or last scrub rewrote unreadable copies or found differing ones |
+| `VelocorPoolMemberMoved` | warning | A pool member came back under a new disk ID (another port or PCIe slot) and was relinked, within the last day |
 | `VelocorScrubOverdue` | warning | A pool hasn't completed a scheduled scrub for twice the interval |
 | `VelocorPoolSpaceWarning` | warning | A pool is at WARNING for 10 minutes |
 | `VelocorPoolFillsWithin24h` | warning | A pool over 50% used will be full within a day at the rate of the last 6 hours |

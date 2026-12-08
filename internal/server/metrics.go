@@ -254,6 +254,10 @@ func poolMetrics(m *metricSet, pools []*store.Pool, vols []*store.Volume) {
 					b2f(mb.NeedsReplacement), "pool", p.Name, "slot", strconv.Itoa(mb.Slot), "disk", mb.DiskID)
 			}
 		}
+		if mv := p.LastMove; mv != nil {
+			m.gauge("velocor_pool_member_moved_timestamp_seconds", "When a pool member last came back under a new disk ID (moved to another port or PCIe slot) and was relinked.",
+				float64(mv.At.Unix()), "pool", p.Name, "slot", strconv.Itoa(mv.Slot), "old_disk", mv.OldDiskID, "disk", mv.NewDiskID)
+		}
 		for _, st := range []store.MemberState{store.MemberStateActive, store.MemberStateRebuilding, store.MemberStateFailed, store.MemberStateMissing} {
 			m.gauge("velocor_pool_members", hMembers, float64(states[st]), "pool", p.Name, "state", string(st))
 		}
