@@ -63,7 +63,7 @@ Open work is tracked in [TODO.md](../TODO.md); finished items in [review-history
 - [x] Integration suite on a real data plane: crash/restart, rebuild, degraded start, scrub repair, group snapshots, capacity, pool import
 - [x] Lab failure testing on a VM appliance: hot-unplug under writes, reboots without members, metadata loss and import
 - [ ] Emulated and real disk faults (read errors, failing drives), power-loss tests (TODO.md P2-2, P0-1, P0-4)
-- [ ] API audit log (TODO.md A-1); CHAP and real host identities (TODO.md P2-1)
+- [x] API audit log (A-1); CHAP and real host identities (P2-1)
 - [x] Single-node scope documented ([ARCHITECTURE.md](ARCHITECTURE.md#scope-one-appliance), P1-6)
 - [ ] Initiator resilience: iSCSI multipath, two SAN paths (TODO.md P1-13)
 

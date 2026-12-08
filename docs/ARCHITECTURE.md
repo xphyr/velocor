@@ -27,6 +27,7 @@
 5. **Single-Port API + Embedded Web UI + Unified Auth:**
    - `velod` serves REST/JSON (plain `net/http`), an OpenAPI v3 spec, Prometheus `/metrics` (READONLY token required unless `--metrics-public`), and the embedded Web UI (`go:embed`) on a single TLS port (`:8443`). The `.proto` files under `api/` describe the resource model but are not served; there is no gRPC API.
    - A single Auth Interceptor validates both human admin JWT sessions and scoped Personal/Service Access Tokens (`velo_pat_...`) with RBAC roles (`admin`, `csi-provisioner`, `readonly`).
+   - Every change made through the API, every sign-in and every database download is recorded in an audit log, a bbolt file of its own beside the configuration database so that restoring the configuration doesn't roll it back.
 
 ## Scope: one appliance
 

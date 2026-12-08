@@ -24,6 +24,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/velocor/velocor/internal/audit"
 	"github.com/velocor/velocor/internal/auth"
 	"github.com/velocor/velocor/internal/backup"
 	"github.com/velocor/velocor/internal/dataplane"
@@ -65,6 +66,9 @@ type Server struct {
 	netQuery func(context.Context) NetworkStatus // tests
 	// secrets seals initiator groups' credentials (nil: credentials are refused).
 	secrets *secrets.Box
+	// audit is the audit log (nil: not kept; auditErr says why).
+	audit    *audit.Log
+	auditErr error
 }
 
 // WithSecrets gives the key that initiator groups' credentials are sealed with.
@@ -117,6 +121,9 @@ func (s *Server) warnings() []string {
 	}
 	if s.metricsPublic {
 		out = append(out, "/metrics is served without authentication.")
+	}
+	if s.auditErr != nil {
+		out = append(out, "The audit log couldn't be opened, so API changes aren't being recorded: "+s.auditErr.Error())
 	}
 	out = append(out, s.durabilityWarnings()...)
 	if s.reconciler != nil {
@@ -207,6 +214,10 @@ func (s *Server) Handler() http.Handler {
 			// finishes what it was asked to do regardless, and a rollback based on a cancelled
 			// call acts on a state it no longer knows. Data-plane calls carry their own timeouts.
 			r = r.WithContext(context.WithoutCancel(r.Context()))
+		}
+		if s.audit != nil && audited(r) {
+			s.serveAudited(w, r, s.mux.ServeHTTP)
+			return
 		}
 		s.mux.ServeHTTP(w, r)
 	})
@@ -351,6 +362,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("PUT /api/v1/system/network/interfaces/{name}", s.withAuth(store.RoleAdmin, s.handleUpdateNetworkInterface))
 	s.mux.HandleFunc("POST /api/v1/system/network/confirm", s.withAuth(store.RoleAdmin, s.handleConfirmNetworkChange))
 	s.mux.HandleFunc("POST /api/v1/system/network/rollback", s.withAuth(store.RoleAdmin, s.handleRollbackNetworkChange))
+	s.mux.HandleFunc("GET /api/v1/audit", s.withAuth(store.RoleAdmin, s.handleListAudit))
 }
 
 type contextKey string
@@ -384,6 +396,7 @@ func (s *Server) withAuth(requiredRole store.Role, next http.HandlerFunc) http.H
 			writeError(w, err)
 			return
 		}
+		noteAuditCaller(r.Context(), p.Subject, p.Role)
 		if p.MustChangePassword && r.URL.Path != "/api/v1/auth/password" && r.URL.Path != "/api/v1/auth/me" {
 			writeError(w, auth.ErrPasswordChangeRequired)
 			return
@@ -420,6 +433,9 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
 		writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": "too many failed login attempts; try again later"})
 		return
+	}
+	if c := auditCallerFrom(r.Context()); c != nil {
+		c.actor = req.Username
 	}
 	sess, err := s.auth.LoginSession(req.Username, req.Password)
 	if err != nil {

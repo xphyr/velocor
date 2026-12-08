@@ -313,6 +313,24 @@ veloctl system status
 
 `VELOCOR_INSECURE=true` (or `--insecure`) skips certificate verification entirely; use it only in a lab.
 
+**Audit log.** The appliance records every change made through the API (and so through the Web
+UI, `veloctl` and the CSI driver), every sign-in attempt and every database download: when, who
+(user or `token:<name>`), from which address, the route and path, the request body with
+passwords, tokens, keys and URLs replaced, and the result. Reads aren't recorded, nor are
+requests without valid credentials (other than sign-ins). Admins see it on the Web UI's
+**Audit** page or with `veloctl audit`:
+
+```bash
+veloctl audit --since 24h                  # the last day's changes
+veloctl audit --result denied --since 7d   # refused requests and failed sign-ins
+veloctl audit --actor token:nvw-csi --q exports --details
+```
+
+The log is kept in `/var/lib/velocor/audit.db`, apart from the configuration database: a
+database restore doesn't roll it back, and configuration backups don't include it. Entries are
+kept for a year, at most 100,000 of them (the oldest go first). Each entry is also written to
+velod's journal (`audit` lines), for forwarding to a central log.
+
 ### 2. Discover & Claim Physical Disks
 
 ```bash

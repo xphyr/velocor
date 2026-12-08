@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/velocor/velocor/internal/audit"
 	"github.com/velocor/velocor/internal/auth"
 	"github.com/velocor/velocor/internal/backup"
 	"github.com/velocor/velocor/internal/dataplane/kernelplane"
@@ -170,7 +171,15 @@ func main() {
 		}
 		mon = &monitoring.Manager{Dir: *monitoringDir, MetricsURL: scheme + "://" + monitoring.LocalTarget(*listenAddr) + "/metrics"}
 	}
+	// The audit log is its own file: a database restore must not roll it back (A-1).
+	auditLog, auditErr := audit.Open(filepath.Join(filepath.Dir(*dbPath), "audit.db"))
+	if auditErr != nil {
+		logger.Error("audit log not opened; API changes are not recorded", "err", auditErr)
+	} else {
+		defer func() { _ = auditLog.Close() }()
+	}
 	srv := server.New(st, dp, hwMgr, authMgr, rec, logger,
+		server.WithAuditLog(auditLog, auditErr),
 		server.WithMonitoring(mon),
 		server.WithPublicMetrics(*metricsPublic),
 		server.WithInsecureHTTP(*insecureHTTP),

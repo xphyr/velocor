@@ -116,6 +116,8 @@ func dispatch(cfg *cliConfig, args []string) error {
 		return runExport(cfg, sub)
 	case "group-snapshot", "gsnap", "vgs":
 		return runGroupSnapshot(cfg, sub)
+	case "audit":
+		return runAudit(cfg, sub)
 	default:
 		return fmt.Errorf("unknown command %q (run 'veloctl -h' for usage)", cmd)
 	}
@@ -1948,6 +1950,70 @@ func (c *cliConfig) request(method, path string, body any) (map[string]any, erro
 	return out, nil
 }
 
+// runAudit lists the audit log, newest first (docs/review-history.md A-1).
+func runAudit(cfg *cliConfig, args []string) error {
+	fs := flag.NewFlagSet("audit", flag.ExitOnError)
+	since := fs.String("since", "", "Only entries since this time (RFC 3339) or age (24h, 7d)")
+	until := fs.String("until", "", "Only entries before this time (RFC 3339) or age")
+	actor := fs.String("actor", "", "Only this user, or token:<name>")
+	result := fs.String("result", "", "Only results: ok, denied or failed")
+	text := fs.String("q", "", "Only entries whose action, path, actor or resource contains this")
+	limit := fs.Int("limit", 50, "How many entries (1..1000)")
+	all := fs.Bool("all", false, "Every matching entry (fetched 1000 at a time)")
+	details := fs.Bool("details", false, "Also print each request's body (secrets replaced) and error")
+	_ = fs.Parse(args)
+	if fs.NArg() != 0 {
+		return fmt.Errorf("usage: veloctl audit [--since 24h] [--actor NAME] [--result denied] [--q TEXT] [--limit N | --all] [--details]")
+	}
+	q := url.Values{}
+	for k, v := range map[string]string{"since": *since, "until": *until, "actor": *actor, "result": *result, "q": *text} {
+		if v != "" {
+			q.Set(k, v)
+		}
+	}
+	want := *limit
+	if *all {
+		want = -1
+	}
+	var entries []map[string]any
+	for {
+		n := 1000
+		if want >= 0 {
+			n = min(1000, want-len(entries))
+		}
+		q.Set("limit", strconv.Itoa(n))
+		resp, err := cfg.request("GET", "/api/v1/audit?"+q.Encode(), nil)
+		if err != nil {
+			return err
+		}
+		page := sliceOfMaps(resp["entries"])
+		entries = append(entries, page...)
+		if more, _ := resp["more"].(bool); !more || len(page) == 0 || (want >= 0 && len(entries) >= want) {
+			break
+		}
+		q.Set("before", fmt.Sprint(uint64FromAny(page[len(page)-1]["seq"])))
+	}
+	if cfg.jsonOutput {
+		return printJSON(map[string]any{"entries": entries})
+	}
+	tw := newTabWriter()
+	fmt.Fprintln(tw, "TIME\tACTOR\tFROM\tACTION\tPATH\tRESULT\tRESOURCE")
+	for _, e := range entries {
+		res := fmt.Sprintf("%v %v", e["result"], e["status"])
+		fmt.Fprintf(tw, "%v\t%v\t%v\t%v\t%v\t%s\t%s\n", e["time"], e["actor"], e["remote"], e["action"], e["path"], res, strOrEmpty(e["resource"]))
+		if *details {
+			if r, ok := e["request"]; ok && r != nil {
+				b, _ := json.Marshal(r)
+				fmt.Fprintf(tw, "\t\trequest: %s\n", b)
+			}
+			if msg := strOrEmpty(e["error"]); msg != "" {
+				fmt.Fprintf(tw, "\t\terror: %s\n", msg)
+			}
+		}
+	}
+	return tw.Flush()
+}
+
 func printUsage() {
 	fmt.Fprintf(os.Stderr, `veloctl - CLI for Velocor All-Flash SAN Appliances
 
@@ -1969,6 +2035,7 @@ Commands:
   host              Register NVMe-oF / iSCSI initiator hosts
   initiator-group   Manage host NQN/IQN ACL initiator groups (create, update, delete)
   export            Create, inspect, change access to, or delete volume exports
+  audit             Show the audit log: who changed what through the API, and when (admin)
   version           Print version information
 
 Global Flags:

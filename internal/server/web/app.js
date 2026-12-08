@@ -2106,6 +2106,43 @@ async function access() {
   ];
 }
 
+// --- Audit log ---
+
+const AUDIT_KIND = { ok: "ok", denied: "bad", failed: "warn" };
+const AUDIT_SHOWN = 500;
+
+function auditDetailsDialog(e) {
+  openDialog({
+    title: `${e.action} by ${e.actor}`,
+    intro: `${new Date(e.time).toLocaleString()} from ${e.remote}: ${e.result} (HTTP ${e.status})`,
+    warning: el("div", {},
+      el("dl", { class: "facts" }, fact("Path", mono(e.path)), fact("Role", e.role), fact("Resource", e.resource && mono(e.resource))),
+      e.error && el("div", { class: "panel-notice bad" }, e.error),
+      e.request && [el("h3", {}, "Request"), el("p", { class: "hint muted" }, "Passwords, tokens, keys and URLs are replaced."),
+        el("pre", { class: "job-output" }, JSON.stringify(e.request, null, 2))]),
+  });
+}
+
+async function auditScreen() {
+  if (!can.admin) return [el("h1", {}, "Audit log"), el("p", { class: "muted" }, "Only admins see the audit log.")];
+  const r = await api(`/audit?limit=${AUDIT_SHOWN}`);
+  const entries = r.entries || [];
+  return [
+    el("h1", {}, "Audit log"),
+    el("p", { class: "muted" }, `Every change made through the API or this UI, every sign-in and every database download, newest first. ` +
+      `Entries are kept for ${r.keep_days} days (at most ${r.max_entries}), and a database restore doesn't remove them.` +
+      (r.more ? ` This shows the newest ${AUDIT_SHOWN}; veloctl audit --all lists the rest.` : "")),
+    table([
+      { title: "When", cell: (e) => humanTime(e.time), text: (e) => e.time },
+      { title: "Who", cell: (e) => [el("strong", {}, e.actor), el("span", { class: "sub" }, e.remote)], text: (e) => e.actor + " " + e.remote },
+      { title: "Action", cell: (e) => [mono(e.action), e.path !== e.action.replace(/^\S+ /, "") && el("span", { class: "sub mono" }, e.path)], text: (e) => e.action + " " + e.path },
+      { title: "Result", cell: (e) => [pill(e.result, AUDIT_KIND[e.result]), el("span", { class: "sub" }, e.error || `HTTP ${e.status}`)], text: (e) => e.result + " " + (e.error || "") },
+      { title: "Resource", cell: (e) => (e.resource ? mono(e.resource) : el("span", { class: "muted" }, "-")), text: (e) => e.resource || "" },
+      { title: "", cell: (e) => el("div", { class: "row-actions" }, el("button", { onclick: () => auditDetailsDialog(e) }, "Details")) },
+    ], entries, { empty: "Nothing recorded yet.", state: stateOf("audit") }),
+  ];
+}
+
 // --- Overview ---
 
 // resourceLink turns the reconciler's "kind:id" into a link to that thing's screen.
@@ -2482,7 +2519,7 @@ function ruleDialog(r, all) {
 }
 
 const NAV = [["Overview", ""], ["Disks", "disks"], ["Pools", "pools"], ["Volumes", "volumes"], ["Snapshots", "snapshots"],
-  ["Exports", "exports"], ["Hosts", "hosts"], ["Portals", "portals"], ["Network", "network"], ["Alerts", "alerts"], ["System", "system"], ["Access", "access"]];
+  ["Exports", "exports"], ["Hosts", "hosts"], ["Portals", "portals"], ["Network", "network"], ["Alerts", "alerts"], ["System", "system"], ["Access", "access"], ["Audit", "audit"]];
 
 function route() {
   const [screen, ...rest] = location.hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent);
@@ -2502,6 +2539,7 @@ function route() {
     case "alerts": return { nav: "alerts", draw: alertsScreen };
     case "system": return { nav: "system", draw: system };
     case "access": return { nav: "access", draw: access };
+    case "audit": return { nav: "audit", draw: auditScreen };
     default: return { nav: null, draw: async () => [el("h1", {}, "Nothing here"), el("p", {}, el("a", { href: "#/" }, "Back to the overview"))] };
   }
 }
@@ -2518,7 +2556,7 @@ let generation = 0;
 let lastPassword = "";
 
 function drawNav(current) {
-  nav.replaceChildren(...NAV.filter(([, t]) => t !== "access" || can.admin)
+  nav.replaceChildren(...NAV.filter(([, t]) => (t !== "access" && t !== "audit") || can.admin)
     .map(([label, target]) => el("a", { href: "#/" + target, "aria-current": target === current ? "page" : undefined }, label)));
 }
 

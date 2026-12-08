@@ -58,6 +58,7 @@ const embeddedOpenAPIJSON = `{
     "/api/v1/system/status": { "get": { "summary": "Get node, data plane, reconciler status and configuration warnings" } },
     "/api/v1/system/reconcile": { "post": { "summary": "Trigger immediate state reconciliation" } },
     "/api/v1/system/iostats": { "get": { "summary": "Query real-time I/O statistics of the data plane's devices (?device=)" } },
+    "/api/v1/audit": { "get": { "summary": "Audit log, newest first (admin): API changes, sign-ins, database downloads (?before=&limit=&since=&until=&actor=&result=&q=)" } },
     "/api/v1/system/containers": { "get": { "summary": "List the appliance's containers (read-only; they change with the OS image)" } }
   }
 }`
