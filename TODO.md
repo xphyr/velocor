@@ -43,9 +43,6 @@ doesn't block the rest.
 
 ## Later
 
-- [ ] **L-3. Parity RAID (RAID5/6).** md has both; needs a decision on the write hole (journal or
-  PPL), then power-loss and rebuild tests. Pools are already lists of arrays (L-7), so a pool of
-  RAID6 arrays (RAID60) takes no new model.
 - [ ] **L-7 (later). Reshaping an array or taking one out of a pool.** Adding disks adds an array;
   md can't turn a RAID1 into a RAID10 in place, and an array holding data can't leave its pool
   (`pvmove` first). Only if asked for.

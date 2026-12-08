@@ -253,8 +253,11 @@ func (s *Server) handleImportPool(w http.ResponseWriter, r *http.Request) {
 		PoolID string `json:"pool_id"`
 		// Name renames the pool (when its name is taken here).
 		Name string `json:"name"`
-		// AllowDegraded starts a RAID1 that is missing members without them.
+		// AllowDegraded starts arrays that are missing members without them.
 		AllowDegraded bool `json:"allow_degraded"`
+		// Force starts a RAID6 that is missing members although it wasn't stopped cleanly
+		// (handleStartPoolDegraded).
+		Force bool `json:"force"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, err)
@@ -266,7 +269,7 @@ func (s *Server) handleImportPool(w http.ResponseWriter, r *http.Request) {
 	}
 	importMu.Lock()
 	defer importMu.Unlock()
-	res, err := s.importPool(r.Context(), req.PoolID, req.Name, req.AllowDegraded)
+	res, err := s.importPool(r.Context(), req.PoolID, req.Name, degradedStart{req.AllowDegraded, req.Force})
 	if err != nil {
 		writeError(w, err)
 		return
@@ -283,7 +286,12 @@ func (rb importRollback) run(ctx context.Context) {
 	}
 }
 
-func (s *Server) importPool(ctx context.Context, poolID, rename string, allowDegraded bool) (res *ImportResult, err error) {
+// degradedStart is what an import may do with arrays that are missing members: start them
+// without (allow), even after an unclean stop (force).
+type degradedStart struct{ allow, force bool }
+
+func (s *Server) importPool(ctx context.Context, poolID, rename string, degraded degradedStart) (res *ImportResult, err error) {
+	allowDegraded := degraded.allow
 	cands, found, err := s.importCandidates()
 	if err != nil {
 		return nil, err
@@ -335,7 +343,7 @@ func (s *Server) importPool(ctx context.Context, poolID, rename string, allowDeg
 	// 2. Wait for the arrays, start them degraded if asked, then wait for the thin pool.
 	var raids []*dataplane.Array
 	for _, a := range cand.Arrays {
-		rb, err := s.waitForRaid(ctx, a.Name, allowDegraded)
+		rb, err := s.waitForRaid(ctx, a.Name, degraded)
 		if err != nil {
 			return nil, err
 		}
@@ -565,7 +573,8 @@ func (s *Server) recordVolumes(vols []*store.Volume, snaps []*store.Snapshot) er
 }
 
 // waitForRaid waits for the data plane to assemble array name from its members' metadata.
-func (s *Server) waitForRaid(ctx context.Context, name string, allowDegraded bool) (*dataplane.Array, error) {
+func (s *Server) waitForRaid(ctx context.Context, name string, degraded degradedStart) (*dataplane.Array, error) {
+	allowDegraded := degraded.allow
 	startedDegraded := false
 	for deadline := time.Now().Add(30 * time.Second); ; {
 		_ = s.dp.Settle(ctx, dataplane.ClaimedHandles(s.store))
@@ -582,8 +591,8 @@ func (s *Server) waitForRaid(ctx context.Context, name string, allowDegraded boo
 				return &r, nil
 			case "configuring":
 				if allowDegraded && !startedDegraded && r.Discovered > 0 {
-					if err := s.dp.StartDegraded(ctx, name); err != nil {
-						return nil, fmt.Errorf("start RAID %s degraded: %w", name, err)
+					if err := s.dp.StartDegraded(ctx, name, degraded.force); err != nil {
+						return nil, fmt.Errorf("start RAID %s degraded: %w", name, dirtyDegraded(err))
 					}
 					s.logger.Warn("imported pool started degraded", "raid", name)
 					startedDegraded = true

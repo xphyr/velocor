@@ -24,7 +24,7 @@ under KVM (no root needed; CI runs this and publishes no images unless it passes
 | Volumes | lifecycle, resize, snapshots, clones, exact allocated/changed blocks, a full pool's ENOSPC |
 | Group snapshots | one point in time under dependent writes to two volumes; a reconciler pass in between |
 | Exports | allowed and refused hosts, open and closed again, several per volume, several at once, connections listed, a portal taken away ends its connections |
-| Arrays | rebuild onto a replacement, scrub, RAID10, a reboot (complete, degraded, a member missing), pool import, a pool grown onto larger disks, a pool of two arrays (one missing at boot) |
+| Arrays | rebuild onto a replacement, scrub, RAID10, RAID5/6 (rebuild, growth with the partial parity log, a power loss with a disk missing, lost data from a bad block), a reboot (complete, degraded, a member missing), pool import, a pool grown onto larger disks, a pool of two arrays (one missing at boot) |
 | Bad sectors | an unreadable last copy fails that read only; what it held is named |
 | Metadata | the thin pool's grown; a metadata snapshot left by a crash recovered |
 

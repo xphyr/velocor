@@ -69,6 +69,11 @@ func (p *Plane) arrayOf(name string, st *kernel.ArrayStatus) dataplane.Array {
 	if st.Level == "raid0" {
 		a.Operational = uint32(st.RaidDisks) // md reports no degraded count for raid0
 	}
+	// A parity array that lost more members than it has parity stays assembled ("broken", or
+	// still "active" while md is busy), failing all I/O.
+	if data := dataMembers(st.Level, st.RaidDisks); (st.Level == "raid5" || st.Level == "raid6") && st.Degraded > st.RaidDisks-data {
+		a.State = dataplane.ArrayOffline
+	}
 	for _, m := range st.Members {
 		if m.Slot < 0 || m.Slot >= len(a.Members) || m.Has("faulty") {
 			continue // spares and failed members hold no slot
@@ -167,11 +172,11 @@ func (p *Plane) AddMember(ctx context.Context, array, member string) error {
 	return p.k.AddMember(ctx, array, member)
 }
 
-// RemoveMember fails a member and takes it out of its array.
-// growable is how much a RAID1 could grow (md's sizes of its members beyond the array's
-// component size), in whole MiB; 0 unless every slot holds an in-sync member.
+// growable is how much larger a RAID1, RAID5 or RAID6 could grow: the room its members have
+// beyond the array's component size (in whole MiB) times the members' worth of data a stripe
+// holds; 0 unless every slot holds an in-sync member.
 func growable(st *kernel.ArrayStatus) uint64 {
-	if st.Level != "raid1" || st.Degraded > 0 || st.ComponentSectors == 0 {
+	if !resizable(st.Level) || st.Degraded > 0 || st.ComponentSectors == 0 {
 		return 0
 	}
 	var smallest uint64
@@ -188,7 +193,26 @@ func growable(st *kernel.ArrayStatus) uint64 {
 	if n < st.RaidDisks || smallest <= st.ComponentSectors {
 		return 0
 	}
-	return (smallest - st.ComponentSectors) * 512 / (1 << 20) * (1 << 20)
+	per := (smallest - st.ComponentSectors) * 512 / (1 << 20) * (1 << 20)
+	return per * uint64(dataMembers(st.Level, st.RaidDisks))
+}
+
+// resizable levels are those md grows onto larger members (mdadm --grow --size).
+func resizable(level string) bool { return level == "raid1" || level == "raid5" || level == "raid6" }
+
+// dataMembers is how many members' worth of data a stripe of the level holds.
+func dataMembers(level string, n int) int {
+	switch level {
+	case "raid1":
+		return 1
+	case "raid5":
+		return n - 1
+	case "raid6":
+		return n - 2
+	case "raid10":
+		return n / 2
+	}
+	return n
 }
 
 // GrowArray grows an array to its members' size (mdadm --grow --size=max).
@@ -292,6 +316,7 @@ func (p *Plane) ClearWriteFailed(_ context.Context, member string) error {
 	return notFound("%s is not in an array", member)
 }
 
+// RemoveMember fails a member and takes it out of its array.
 func (p *Plane) RemoveMember(ctx context.Context, member string) error {
 	kname := kernelName(member)
 	for _, name := range p.k.ListArrays() {
@@ -323,19 +348,38 @@ func (p *Plane) RemoveMember(ctx context.Context, member string) error {
 	return notFound("%s is not in an array", member)
 }
 
-// StartDegraded starts a waiting array with the members it has.
-func (p *Plane) StartDegraded(ctx context.Context, array string) error {
+// StartDegraded starts a waiting array with the members it has. md refuses a raid6 (or a raid5
+// without its partial parity log) that stopped dirty: force has mdadm mark it clean.
+func (p *Plane) StartDegraded(ctx context.Context, array string, force bool) error {
 	p.mu.Lock()
 	w, ok := p.waiting[array]
 	p.mu.Unlock()
 	if !ok {
-		// Assembled but not run: the kernel has it, so Settle doesn't.
-		if st, err := p.k.ArrayStatus(array); err == nil && st.ArrayState == "inactive" {
-			return p.k.RunArray(ctx, array)
+		// Assembled but not run: the kernel has it, so Settle doesn't. mdadm leaves a dirty
+		// degraded parity array like that; only a new assembly can force it.
+		st, err := p.k.ArrayStatus(array)
+		if err != nil || st.ArrayState != "inactive" {
+			return notFound("array %s is not waiting for members", array)
 		}
-		return notFound("array %s is not waiting for members", array)
+		if !force {
+			return dirty(p.k.RunArray(ctx, array))
+		}
+		var devs []string
+		for _, m := range st.Members {
+			devs = append(devs, filepath.Join(p.k.DevRoot, m.Device))
+		}
+		if err := p.k.StopArray(ctx, array); err != nil {
+			return err
+		}
+		return p.k.AssembleArrayForced(ctx, array, st.UUID, devs)
 	}
-	if err := p.k.AssembleArray(ctx, w.Name, w.UUID, w.Found, true); err != nil {
+	assemble := p.k.AssembleArray
+	if force {
+		assemble = func(ctx context.Context, name, uuid string, devs []string, _ bool) error {
+			return p.k.AssembleArrayForced(ctx, name, uuid, devs)
+		}
+	}
+	if err := dirty(assemble(ctx, w.Name, w.UUID, w.Found, true)); err != nil {
 		return err
 	}
 	p.mu.Lock()
@@ -501,7 +545,7 @@ func (p *Plane) scrubOf(name string, st *kernel.ArrayStatus) *dataplane.Scrub {
 	sc.State, sc.Status, sc.Repair, sc.StartOffsetBlocks = run.Outcome, run.Status, run.Repair, run.Start
 	sc.WriteErrors, sc.UnrecoverableBlocks = run.WriteErrors, run.Unrecoverable
 	sc.TotalBlocks = p.sizeOf(st.Kernel) / 512
-	if st.Level == "raid1" {
+	if st.Level != "raid10" && st.Level != "raid0" { // md syncs raid1/5/6 by member sectors
 		sc.TotalBlocks = p.componentSectors(st.Kernel, sc.TotalBlocks)
 	}
 	sc.OffsetBlocks = sc.TotalBlocks
@@ -514,7 +558,8 @@ func (p *Plane) scrubOf(name string, st *kernel.ArrayStatus) *dataplane.Scrub {
 	return sc
 }
 
-// componentSectors is md's component_size (KiB) in sectors: what a raid1 sync covers.
+// componentSectors is md's component_size (KiB) in sectors: what a raid1, raid5 or raid6 sync
+// covers (each member's part, not the array's size).
 func (p *Plane) componentSectors(kname string, fallback uint64) uint64 {
 	b, err := os.ReadFile(filepath.Join(p.k.SysRoot, "block", kname, "md", "component_size"))
 	if err != nil {
@@ -576,4 +621,12 @@ func (p *Plane) saveScrubsLocked() {
 	if err != nil {
 		slog.Warn("cannot keep the scrub state", "file", f, "err", err)
 	}
+}
+
+// dirty turns the kernel's dirty-degraded refusal into the data plane's.
+func dirty(err error) error {
+	if errors.Is(err, kernel.ErrDirtyDegraded) {
+		return fmt.Errorf("%w: %w", dataplane.ErrDirtyDegraded, err)
+	}
+	return err
 }

@@ -734,7 +734,7 @@ func TestSettleAfterReboot(t *testing.T) {
 	if a.State != dataplane.ArrayConfiguring || a.Discovered != 1 || a.Members[0].Name != e.disks[0] || a.Members[1].Name != "" || a.Members[1].UUID == "" {
 		t.Fatalf("waiting array %+v", a)
 	}
-	if err := e.p.StartDegraded(e.ctx, e.array); err != nil {
+	if err := e.p.StartDegraded(e.ctx, e.array, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.p.Settle(e.ctx, e.disks); err != nil {
@@ -1112,4 +1112,185 @@ func TestPoolOfTwoArrays(t *testing.T) {
 			t.Errorf("delete %s after the pool: %v", a, err)
 		}
 	}
+}
+
+// L-3: RAID5 (with md's partial parity log) and RAID6 (with the bitmap): a disk lost and rebuilt,
+// growth onto larger disks, a power loss with a disk missing (md's view of it: the members as they
+// were on disk while the array was dirty), and, for RAID5, data lost where a bad block meets the
+// missing disk.
+func TestParityArrays(t *testing.T) {
+	for _, tc := range []struct {
+		level  store.RaidLevel
+		n      int
+		policy string
+	}{{store.RaidLevel5, 3, "ppl"}, {store.RaidLevel6, 4, "bitmap"}} {
+		t.Run(string(tc.level), func(t *testing.T) {
+			e := newEnv(t)
+			if err := e.p.CheckLevel(tc.level, tc.n-1); err == nil {
+				t.Errorf("%s on %d disks accepted", tc.level, tc.n-1)
+			}
+			files := make([]string, tc.n)
+			for i := range tc.n {
+				h, f := e.disk(256 * mib)
+				e.disks, files[i] = append(e.disks, h), f
+			}
+			if err := e.p.CreateArray(e.ctx, e.array, tc.level, 64, e.disks); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(e.destroy)
+			st, err := e.k.ArrayStatus(e.array)
+			if err != nil || st.ConsistencyPolicy != tc.policy || st.Layout != leftSymmetric {
+				t.Fatalf("array: %+v %v", st, err)
+			}
+			u, err := e.p.CreateThinPool(e.ctx, e.array, e.vg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.poolU = u
+			before, _ := e.p.ThinPools(e.ctx, e.vg, "")
+			dev, _ := e.volume("vol-p", 64*mib)
+			fill(t, dev, 0, 64*mib, 31)
+			idle := func() bool {
+				st, err := e.k.ArrayStatus(e.array)
+				return err == nil && st.SyncAction == "idle"
+			}
+			waitFor(t, "the initial sync", 180*time.Second, idle)
+
+			// A disk lost and replaced; then each replaced by a larger one, and the array grown.
+			for slot := range tc.n {
+				n, f := e.disk(512 * mib)
+				if err := e.p.RemoveMember(e.ctx, e.disks[slot]); err != nil {
+					t.Fatal(err)
+				}
+				if slot == 0 {
+					verify(t, dev, 0, 64*mib, 31) // computed from parity
+				}
+				if err := e.p.AddMember(e.ctx, e.array, n); err != nil {
+					t.Fatal(err)
+				}
+				waitFor(t, "the rebuild", 180*time.Second, func() bool {
+					a := e.arrayOf()
+					return a.Operational == uint32(tc.n) && a.Rebuild == nil && a.Members[slot].Name == n
+				})
+				e.disks[slot], files[slot] = n, f
+			}
+			a := e.arrayOf()
+			data := uint64(tc.n - int(parityOf(tc.level)))
+			if a.GrowableBytes < data*200*mib || a.GrowableBytes > data*256*mib {
+				t.Fatalf("growable: %d", a.GrowableBytes)
+			}
+			if err := e.p.GrowArray(e.ctx, e.array); err != nil {
+				t.Fatal(err)
+			}
+			added, err := e.p.GrowThinPool(e.ctx, e.poolU)
+			if err != nil || added < data*150*mib {
+				t.Fatalf("thin pool grew by %d: %v", added, err)
+			}
+			// The partial parity log is off while md syncs the new room (turning it on then
+			// deadlocks md); Settle turns it back on once the array is idle.
+			if err := e.p.Settle(e.ctx, e.disks); err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, "the sync of the new room", 180*time.Second, idle)
+			if err := e.p.Settle(e.ctx, e.disks); err != nil {
+				t.Fatal(err)
+			}
+			if st, _ := e.k.ArrayStatus(e.array); st.ConsistencyPolicy != tc.policy {
+				t.Fatalf("after growing: consistency policy %q", st.ConsistencyPolicy)
+			}
+			verify(t, dev, 0, 64*mib, 31)
+			t.Logf("thin pool %d -> %d bytes", before[0].TotalBytes, before[0].TotalBytes+added)
+
+			// Power loss: md marks the array dirty for the first write and clean again a moment
+			// after the last; with that moment put off, the members' files as they are now are
+			// what a power loss would leave.
+			kname := st.Kernel
+			e.run("sh", "-c", "echo 600 > /sys/block/"+kname+"/md/safe_mode_delay")
+			fill(t, dev, 0, 64*mib, 32)
+			if st, _ := e.k.ArrayStatus(e.array); st.ArrayState != "active" {
+				t.Fatalf("array state %q while written", st.ArrayState)
+			}
+			crash := make([]string, tc.n)
+			for i, f := range files {
+				crash[i] = f + ".crash"
+				e.run("cp", "--sparse=always", f, crash[i])
+				t.Cleanup(func() { _ = os.Remove(crash[i]) })
+			}
+			e.run("dmsetup", "remove", "--retry", kernel.WrapperName("vol-p"))
+			if err := e.k.DeactivatePool(e.ctx, e.vg); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.k.StopArray(e.ctx, e.array); err != nil {
+				t.Fatal(err)
+			}
+			// It comes back without its last disk.
+			for i, d := range e.disks {
+				e.run("losetup", "-d", d)
+				if i < tc.n-1 {
+					e.run("losetup", d, crash[i])
+				}
+			}
+			present := e.disks[:tc.n-1]
+			if err := e.p.Settle(e.ctx, present); err != nil {
+				t.Fatal(err)
+			}
+			if a := e.arrayOf(); a.State != dataplane.ArrayConfiguring {
+				t.Fatalf("missing a disk after the power loss: %+v", a)
+			}
+			err = e.p.StartDegraded(e.ctx, e.array, false)
+			switch {
+			case tc.level == store.RaidLevel5 && err != nil:
+				t.Fatalf("RAID5 with its parity log: %v", err)
+			case tc.level == store.RaidLevel6 && !errors.Is(err, dataplane.ErrDirtyDegraded):
+				t.Fatalf("RAID6 dirty and degraded started without force: %v", err)
+			case tc.level == store.RaidLevel6:
+				t.Logf("refused: %v", err)
+				if err := e.p.StartDegraded(e.ctx, e.array, true); err != nil {
+					t.Fatalf("forced: %v", err)
+				}
+			}
+			if err := e.p.Settle(e.ctx, present); err != nil {
+				t.Fatal(err)
+			}
+			if a := e.arrayOf(); a.State != dataplane.ArrayOnline || a.Operational != uint32(tc.n-1) {
+				t.Fatalf("started degraded: %+v", a)
+			}
+			verify(t, dev, 0, 64*mib, 32)
+			e.disks = present
+			if tc.level != store.RaidLevel5 {
+				return
+			}
+
+			// A bad block on member 0 at its row 1000 (P on member 1 there, member 0 holds data
+			// chunk 1 and the missing member 2 chunk 0): both chunks are lost.
+			st, _ = e.k.ArrayStatus(e.array)
+			var off uint64
+			for _, m := range st.Members {
+				if m.Slot == 0 {
+					off = m.Offset
+				}
+			}
+			row, chunk := uint64(1000), st.ChunkSectors
+			e.run("sh", "-c", fmt.Sprintf("echo %d 8 > /sys/block/%s/md/dev-%s/bad_blocks", off+row*chunk+16, st.Kernel, kernelName(e.disks[0])))
+			if a := e.arrayOf(); a.UnreadableBytes != 2*8*512 {
+				t.Fatalf("unreadable: %d", a.UnreadableBytes)
+			}
+			b := aligned(4096)
+			for _, c := range []uint64{row * 2, row*2 + 1} {
+				if err := rw(e.k.ArrayPath(e.array), int64((c*chunk+16)*512), b, false); err == nil {
+					t.Errorf("array chunk %d read despite the bad block", c)
+				}
+			}
+			if err := rw(e.k.ArrayPath(e.array), int64((row*2+2)*chunk*512), b, false); err != nil {
+				t.Errorf("the next stripe: %v", err)
+			}
+		})
+	}
+}
+
+func parityOf(l store.RaidLevel) int {
+	if l == store.RaidLevel6 {
+		return 2
+	}
+	return 1
 }

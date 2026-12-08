@@ -162,8 +162,8 @@ velod ── mdadm / lvm2 / dmsetup / configfs ──^
 - **Drives** stay on their kernel drivers. No vfio, no hugepages. Write-cache control (P0-4)
   stays as information and policy; see §5.1 for why it relaxes.
 - **Pool = one md array** (metadata 1.2, write-intent bitmap) carrying one LVM
-  volume group with one thin pool and any thick LVs. RAID1 and RAID10 at first; RAID5/6 with
-  PPL (or a journal device) is now a configuration choice rather than a project (L-3).
+  volume group with one thin pool and any thick LVs. RAID1 and RAID10 at first; RAID5 with
+  PPL and RAID6 with the bitmap since L-3 (a pool can hold more arrays since L-7).
 - **Volume = an LV**, thin by default, wrapped in a trivial dm-linear device that velod owns
   (`/dev/mapper/velocor-<volume-id>`). The wrapper gives a stable device name independent of
   LVM activation, the quiesce point for group snapshots (§5.3), and a place for per-volume
@@ -205,7 +205,7 @@ velod ── mdadm / lvm2 / dmsetup / configfs ──^
 | Discard | passes through dm-thin (reclaims) to md to drives | `issue_discards` in lvm.conf |
 | Full pool | `error_if_no_space=1` on the thin pool (`lvchange --errorwhenfull y`; `lvcreate` refuses the flag for a thin pool) → ENOSPC → NVMe Capacity Exceeded | L-6 closes; thin **metadata** full is a new failure mode (§6) |
 | Grow (L-7) | replace members with larger disks → `mdadm --grow --size max` → `pvresize` → `lvextend` the thin pool; or `mdadm --grow --raid-devices` on RAID10 | RAID1 onto larger disks done (L-7 (b)); adding disks open |
-| RAID10 (L-4), parity (L-3) | md levels 10, 5, 6 (`--consistency-policy=ppl` or a journal) | a configuration choice |
+| RAID10 (L-4), parity (L-3) | md levels 10, 5 (`--consistency-policy=ppl`), 6 (bitmap; a dirty degraded start needs force) | done |
 | Bad sector on the last copy (P0-7) | md returns EIO for that I/O and keeps the array; rewriting the block heals it | the acceptance test for the new stack; passes in the spike (`TestLastCopyReadErrorKeepsThePool`) |
 | Unclean shutdown | write-intent bitmap resync | SPDK had none |
 | Encryption / compression (policies refused today) | dm-crypt per volume (in the wrapper slot), dm-vdo or none | later |
@@ -306,7 +306,8 @@ write to the member failed (md's `write_error`/`want_replacement` flags: `needs_
 still ACTIVE as it serves I/O, but to be replaced; md forgets the flags at a restart, velod keeps
 them until another disk takes the slot or an admin clears them, which clears md's too), and how
 much of the array no in-sync member can supply (`unreadable_bytes`, worked out per level:
-every copy for RAID1, the pair holding the chunk for near-2 RAID10, any for RAID0): the pool is
+every copy for RAID1, the pair holding the chunk for near-2 RAID10, any for RAID0, more members
+of a stripe than it has parity for left-symmetric RAID5/6): the pool is
 DEGRADED and `VelocorPoolDataUnreadable` fires.
 
 What the lost ranges held is worked out too (`Plane.LostData`, `kernel.RangeOwners`): array

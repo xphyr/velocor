@@ -14,6 +14,9 @@ import (
 // md's RAID10 layout number for near-2 (two copies, adjacent): the only one velod creates.
 const raid10Near2 = 0x102
 
+// md's RAID5/6 layout number for left-symmetric, mdadm's default and the only one velod creates.
+const leftSymmetric = 2
+
 // unreadable is the part of an array no in-sync member can supply: the ranges md's bad-block
 // logs hold on every copy (on the only copy, for RAID0). md fails reads there until the data is
 // written again, so whatever was there is lost. Members that aren't in sync (being rebuilt,
@@ -74,6 +77,15 @@ func unreadableOf(st *kernel.ArrayStatus) unreadable {
 			return unreadable{located: true} // not a layout velod makes: not worked out
 		}
 		lost = raid10Near2Lost(uint64(st.RaidDisks), st.ChunkSectors, inSync, bad)
+	case "raid5", "raid6":
+		parity := 1
+		if st.Level == "raid6" {
+			parity = 2
+		}
+		if st.Layout != leftSymmetric || st.ChunkSectors == 0 || st.RaidDisks <= parity {
+			return unreadable{located: true} // not a layout velod makes: not worked out
+		}
+		lost = parityLost(st.RaidDisks, parity, st.ChunkSectors, inSync, bad)
 	default:
 		return unreadable{located: true}
 	}
@@ -105,6 +117,62 @@ func raid10Near2Lost(n, chunk uint64, inSync map[int]bool, bad map[int][]kernel.
 		}
 	}
 	return lost // each piece found from both copies: merge takes it once
+}
+
+// parityLost: a stripe of RAID5 (parity 1) or RAID6 (parity 2) can lose as many of its chunks as
+// it has parity; where more members than that have a bad block (or aren't in sync), the data
+// chunks among them are lost. Left-symmetric puts stripe r's P on member n-1-r%n, Q (RAID6) on the
+// one after it, and data chunk i on the (i+1)th (RAID5) or (i+2)th (RAID6) member after P, so
+// data chunk i of stripe r is array chunk r*(n-parity)+i.
+func parityLost(n, parity int, chunk uint64, inSync map[int]bool, bad map[int][]kernel.SectorRange) []kernel.SectorRange {
+	rows := map[uint64]bool{}
+	for _, rs := range bad {
+		for _, r := range rs {
+			eachChunk(r, chunk, func(row, _, _ uint64) { rows[row] = true })
+		}
+	}
+	data := uint64(n - parity)
+	var lost []kernel.SectorRange
+	for row := range rows {
+		// The members' bad parts of this stripe, as offsets within the chunk; a member not in
+		// sync has none of it.
+		cut := []uint64{0, chunk}
+		gone := map[int][]kernel.SectorRange{}
+		for slot := range n {
+			if !inSync[slot] {
+				gone[slot] = []kernel.SectorRange{{Start: 0, Sectors: chunk}}
+				continue
+			}
+			for _, x := range intersect([]kernel.SectorRange{{Start: row * chunk, Sectors: chunk}}, bad[slot]) {
+				in := kernel.SectorRange{Start: x.Start - row*chunk, Sectors: x.Sectors}
+				gone[slot] = append(gone[slot], in)
+				cut = append(cut, in.Start, in.Start+in.Sectors)
+			}
+		}
+		slices.Sort(cut)
+		cut = slices.Compact(cut)
+		pd := n - 1 - int(row%uint64(n))
+		for j := 0; j+1 < len(cut); j++ {
+			piece := kernel.SectorRange{Start: cut[j], Sectors: cut[j+1] - cut[j]}
+			var missing []int
+			for slot, rs := range gone {
+				if len(intersect([]kernel.SectorRange{piece}, rs)) > 0 {
+					missing = append(missing, slot)
+				}
+			}
+			if len(missing) <= parity {
+				continue
+			}
+			for _, slot := range missing {
+				i := (slot - pd - parity + 2*n) % n // its data index; parity members come out >= n-parity
+				if i >= n-parity {
+					continue
+				}
+				lost = append(lost, kernel.SectorRange{Start: (row*data+uint64(i))*chunk + piece.Start, Sectors: piece.Sectors})
+			}
+		}
+	}
+	return lost
 }
 
 // eachChunk calls fn for the parts of r within one chunk each: the chunk's row on the member,

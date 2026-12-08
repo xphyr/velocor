@@ -375,7 +375,13 @@ veloctl pool scrub <pool-id>                           # current or last scrub a
 veloctl pool scrub <pool-id> --start                   # scrub now, outside the window
 ```
 
-A RAID1 pool grows once each of its disks has been replaced by a larger one (`veloctl pool
+RAID5 (three or more disks, survives one lost disk) and RAID6 (four or more, survives two) use
+md's parity levels. A RAID5 keeps a partial parity log, so a power cut while a disk is missing
+can't leave wrong parity behind; md has none for RAID6, so a RAID6 that lost power while
+missing a disk waits until an operator starts it (`veloctl pool start-degraded <pool-id>
+--force`). Parity costs write speed: every small write reads and rewrites parity.
+
+A RAID1, RAID5 or RAID6 pool grows once each of its disks has been replaced by a larger one (`veloctl pool
 replace`, one disk at a time, waiting for each rebuild): the pool then shows how much room it
 has to grow (`growable_bytes`, from 1 GiB), and `veloctl pool grow <pool-id>` (or Grow on the
 pool's page) makes the RAID use the larger disks and adds the space to the pool, online.
@@ -383,8 +389,8 @@ pool's page) makes the RAID use the larger disks and adds the space to the pool,
 Disks added to a pool become another array of its RAID level (`veloctl pool add-disks <pool-id>
 --disks d5,d6`, or Add disks on the pool's page; the disks must be claimed): the pool's space
 grows onto it while volumes keep serving I/O, and new data spreads over both arrays, as in a
-RAID10. The pool then needs every one of its arrays: a pool of mirrors survives a disk lost in
-each array, not both disks of one. An array can't be removed from a pool again, and adding disks
+RAID10 (or, with RAID6 arrays, a RAID60). The pool then needs every one of its arrays: a pool of
+mirrors survives a disk lost in each array, not both disks of one. An array can't be removed from a pool again, and adding disks
 is refused while an array is degraded or rebuilding.
 
 A disk that failed a write but stayed in its RAID is flagged for replacement

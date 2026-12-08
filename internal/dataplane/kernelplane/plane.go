@@ -18,6 +18,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -174,6 +175,7 @@ func (p *Plane) Settle(ctx context.Context, claimed []string) error {
 	if err := p.assembleArrays(ctx, claimed); err != nil {
 		return err
 	}
+	p.restoreParityLogs()
 	vgs, err := p.k.ListVGs(ctx)
 	if err != nil {
 		return fmt.Errorf("list volume groups: %w", err)
@@ -211,6 +213,27 @@ func (p *Plane) Settle(ctx context.Context, claimed []string) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// restoreParityLogs turns the partial parity log of velod's RAID5 arrays back on where it is off:
+// after a grow (kernel.GrowArray), once md has synced the new room, or on an array that came
+// without it. Not while a sync runs or is still due (that deadlocks md).
+func (p *Plane) restoreParityLogs() {
+	for _, name := range p.k.ListArrays() {
+		if !strings.HasPrefix(name, arrayPrefix) {
+			continue
+		}
+		st, err := p.k.ArrayStatus(name)
+		if err != nil || st.Level != "raid5" || st.ConsistencyPolicy == "ppl" || st.SyncAction != "idle" || st.ResyncStart != "none" ||
+			st.ArrayState == "inactive" {
+			continue
+		}
+		if err := p.k.SetConsistencyPolicy(name, "ppl"); err != nil {
+			slog.Warn("cannot turn the partial parity log back on", "array", name, "policy", st.ConsistencyPolicy, "err", err)
+			continue
+		}
+		slog.Info("partial parity log turned back on", "array", name, "was", st.ConsistencyPolicy)
+	}
 }
 
 // allActive reports whether every LV of a volume group that is meant to be active is. (Velod's

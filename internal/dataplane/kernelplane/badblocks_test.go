@@ -15,6 +15,10 @@ func member(slot int, state string, bad ...kernel.SectorRange) kernel.MemberStat
 	return kernel.MemberStatus{Device: "x", Slot: slot, State: []string{state}, BadBlocks: bad}
 }
 
+func parity(level, n int, ms ...kernel.MemberStatus) *kernel.ArrayStatus {
+	return &kernel.ArrayStatus{Level: "raid" + string(rune('0'+level)), RaidDisks: n, Layout: leftSymmetric, ChunkSectors: 128, Members: ms}
+}
+
 func TestUnreadableSectors(t *testing.T) {
 	raid10 := func(n int, ms ...kernel.MemberStatus) *kernel.ArrayStatus {
 		return &kernel.ArrayStatus{Level: "raid10", RaidDisks: n, Layout: raid10Near2, ChunkSectors: 128, Members: ms}
@@ -85,6 +89,25 @@ func TestUnreadableRanges(t *testing.T) {
 		// Five members: position 4 (member 4, row 0) and 5 (member 0, row 1) hold array chunk 2.
 		{"raid10/5: across rows", raid10(5, member(0, "in_sync", br(128+5, 4)), member(1, "in_sync"), member(2, "in_sync"),
 			member(3, "in_sync"), member(4, "in_sync", br(5, 4))), []kernel.SectorRange{br(2*128+5, 4)}, true},
+		// RAID5 of three, left-symmetric: stripe 0 has P on member 2 and data chunks 0, 1 on
+		// members 0, 1; stripe 1 has P on member 1, chunk 2 on member 2 and chunk 3 on member 0.
+		{"raid5/3: two data chunks of a stripe, where they overlap", parity(5, 3, member(0, "in_sync", br(10, 8)), member(1, "in_sync", br(12, 8)),
+			member(2, "in_sync")), []kernel.SectorRange{br(12, 6), br(128+12, 6)}, true},
+		{"raid5/3: a data chunk and the parity", parity(5, 3, member(0, "in_sync", br(10, 8)), member(1, "in_sync"),
+			member(2, "in_sync", br(10, 8))), []kernel.SectorRange{br(10, 8)}, true},
+		{"raid5/3: degraded: the missing member's chunk goes too", parity(5, 3, member(0, "in_sync", br(128+10, 8)), member(1, "in_sync")),
+			[]kernel.SectorRange{br(2*128+10, 8), br(3*128+10, 8)}, true},
+		{"raid5/3: bad on two members at different places", parity(5, 3, member(0, "in_sync", br(10, 8)), member(1, "in_sync", br(40, 8)),
+			member(2, "in_sync")), nil, true},
+		// RAID6 of four: stripe 0 has P on member 3, Q on member 0, chunks 0, 1 on members 1, 2.
+		{"raid6/4: two bad members are covered", parity(6, 4, member(0, "in_sync"), member(1, "in_sync", br(10, 8)),
+			member(2, "in_sync", br(10, 8)), member(3, "in_sync")), nil, true},
+		{"raid6/4: three are not", parity(6, 4, member(0, "in_sync", br(10, 8)), member(1, "in_sync", br(10, 8)),
+			member(2, "in_sync", br(10, 8)), member(3, "in_sync")), []kernel.SectorRange{br(10, 8), br(128+10, 8)}, true},
+		{"raid6/4: one missing, one bad: still covered", parity(6, 4, member(1, "in_sync", br(10, 8)),
+			member(2, "in_sync"), member(3, "in_sync")), nil, true},
+		{"raid5: another layout isn't worked out", &kernel.ArrayStatus{Level: "raid5", RaidDisks: 3, Layout: 0, ChunkSectors: 128,
+			Members: []kernel.MemberStatus{member(0, "in_sync", br(10, 8)), member(1, "in_sync", br(10, 8))}}, nil, true},
 	} {
 		got := unreadableOf(tc.st)
 		if !slices.Equal(got.ranges, tc.want) || got.located != tc.located {
@@ -127,6 +150,10 @@ func TestGrowable(t *testing.T) {
 		{"a spare doesn't count", kernel.ArrayStatus{Level: "raid1", RaidDisks: 2, ComponentSectors: comp, Members: []kernel.MemberStatus{in(0, 25147392), in(1, 25147392),
 			{Device: "y", Slot: -1, State: []string{"spare"}, Size: comp}}}, (25147392 - comp) * 512},
 		{"raid10: not yet", kernel.ArrayStatus{Level: "raid10", RaidDisks: 2, ComponentSectors: comp, Members: []kernel.MemberStatus{in(0, 25147392), in(1, 25147392)}}, 0},
+		{"raid5/3: two members' worth", kernel.ArrayStatus{Level: "raid5", RaidDisks: 3, ComponentSectors: comp,
+			Members: []kernel.MemberStatus{in(0, comp+2*1024*1024), in(1, comp+2*1024*1024), in(2, comp+2*1024*1024)}}, 2 << 30},
+		{"raid6/5: three members' worth", kernel.ArrayStatus{Level: "raid6", RaidDisks: 5, ComponentSectors: comp,
+			Members: []kernel.MemberStatus{in(0, comp+2*1024*1024), in(1, comp+2*1024*1024), in(2, comp+2*1024*1024), in(3, comp+2*1024*1024), in(4, comp+2*1024*1024)}}, 3 << 30},
 	} {
 		if got := growable(&tc.st); got != tc.want {
 			t.Errorf("%s: %d, want %d", tc.name, got, tc.want)

@@ -852,7 +852,7 @@ func runPool(cfg *cliConfig, args []string) error {
 	case "create":
 		fs := flag.NewFlagSet("pool create", flag.ExitOnError)
 		name := fs.String("name", "", "Pool name")
-		raid := fs.String("raid", "RAID0", "RAID level: RAID0 | RAID1 (RAID10 is not supported yet)")
+		raid := fs.String("raid", "RAID0", "RAID level: RAID0 | RAID1 | RAID10 (4+ disks) | RAID5 (3+) | RAID6 (4+)")
 		disksCSV := fs.String("disks", "", "Comma-separated disk IDs")
 		policy := spacePolicyFlags(fs)
 		_ = fs.Parse(args[1:])
@@ -1004,9 +1004,10 @@ func runPool(cfg *cliConfig, args []string) error {
 	case "start-degraded":
 		fs := flag.NewFlagSet("pool start-degraded", flag.ExitOnError)
 		confirm := fs.String("confirm", "", "The pool name, to confirm")
+		force := fs.Bool("force", false, "Start a RAID6 that also wasn't shut down cleanly (stripes written then may come back wrong for the missing disk)")
 		id, err := parseWithID(fs, args[1:])
 		if err != nil {
-			return fmt.Errorf("usage: veloctl pool start-degraded <pool-id> [--confirm <pool-name>]")
+			return fmt.Errorf("usage: veloctl pool start-degraded <pool-id> [--confirm <pool-name>] [--force]")
 		}
 		if *confirm == "" {
 			resp, err := cfg.request("GET", "/api/v1/pools/"+id, nil)
@@ -1022,7 +1023,7 @@ func runPool(cfg *cliConfig, args []string) error {
 			}
 			*confirm = line
 		}
-		resp, err := cfg.request("POST", "/api/v1/pools/"+id+"/start-degraded", map[string]any{"confirm": *confirm})
+		resp, err := cfg.request("POST", "/api/v1/pools/"+id+"/start-degraded", map[string]any{"confirm": *confirm, "force": *force})
 		if err != nil {
 			return err
 		}

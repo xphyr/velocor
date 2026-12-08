@@ -86,6 +86,8 @@ type array struct {
 	growable          uint64 // room its members have beyond what it uses (SetGrowable)
 	grown             uint64 // grown by GrowArray, not yet taken by the thin pool
 	extends           *pool  // the thin pool of another array it was added to (L-7)
+	dirty             bool   // stopped uncleanly (SetDirty): md refuses a degraded raid6 start
+	broken            bool   // a parity array that lost more members than it has parity
 }
 
 type pool struct {
@@ -232,12 +234,29 @@ func (f *Fake) memberGone(d *disk) {
 				if a.scrub != nil && a.scrub.State == dataplane.ScrubRunning {
 					a.scrub.State, a.scrub.Status = dataplane.ScrubStopped, dataplane.ScrubStatusMemberRemoved
 				}
-				if a.survivors() == 0 || a.level == "raid0" {
+				switch {
+				case a.survivors() >= len(a.slots)-a.tolerance():
+				case a.level == "raid5" || a.level == "raid6":
+					a.broken = true // md keeps it, failing all I/O
+				default:
 					a.running = false // nothing left to run from
 				}
 			}
 		}
 	}
+}
+
+// tolerance is how many members the array can run without.
+func (a *array) tolerance() int {
+	switch a.level {
+	case "raid0":
+		return 0
+	case "raid5":
+		return 1
+	case "raid6":
+		return 2
+	}
+	return len(a.slots) - 1 // raid1; raid10 as long as a disk is left (no pairs here)
 }
 
 // survivors is how many in-sync members an array has.
@@ -261,13 +280,21 @@ func (f *Fake) stamp(a *array) {
 	}
 }
 
+// SetDirty marks an array as stopped uncleanly (a power loss in the middle of writes): md then
+// refuses to start a degraded raid6 without force.
+func (f *Fake) SetDirty(name string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.arrayNamed(name).dirty = true
+}
+
 // Reboot restarts the appliance: arrays stop and targets and connections go, as does the rebuild
 // limit; what is on the disks stays.
 func (f *Fake) Reboot() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for _, a := range f.arrays {
-		a.running = false
+		a.running, a.broken = false, false
 		a.scrub = nil
 	}
 	for _, d := range f.disks {
@@ -437,7 +464,7 @@ func (f *Fake) assemble(a *array, claimed []string, degraded bool) bool {
 			}
 		}
 	}
-	if found == 0 || found < need && !degraded {
+	if found == 0 || found < need && !degraded || found < len(a.slots)-a.tolerance() {
 		return false
 	}
 	for i, s := range a.slots {
@@ -661,6 +688,9 @@ func (f *Fake) Arrays(context.Context) ([]dataplane.Array, error) {
 		}
 		x := dataplane.Array{Name: a.name, UUID: a.uuid, State: dataplane.ArrayOnline, Level: a.level, StripKB: a.stripKB,
 			Slots: uint32(len(a.slots)), Members: make([]dataplane.ArrayMember, len(a.slots))}
+		if a.broken {
+			x.State = dataplane.ArrayOffline
+		}
 		for i, s := range a.slots {
 			if s.disk == nil {
 				continue
@@ -759,10 +789,10 @@ func (f *Fake) SetRebuildProgress(name string, percent uint32) {
 }
 
 func (f *Fake) CheckLevel(level store.RaidLevel, disks int) error {
-	minDisks := map[store.RaidLevel]int{store.RaidLevel0: 1, store.RaidLevel1: 2, store.RaidLevel10: 4}
+	minDisks := map[store.RaidLevel]int{store.RaidLevel0: 1, store.RaidLevel1: 2, store.RaidLevel10: 4, store.RaidLevel5: 3, store.RaidLevel6: 4}
 	n, ok := minDisks[level]
 	if !ok {
-		return fmt.Errorf("%w: unsupported raid_level %q (the kernel data plane builds RAID0, RAID1 and RAID10)", store.ErrInvalidArgument, level)
+		return fmt.Errorf("%w: unsupported raid_level %q (the kernel data plane builds RAID0, RAID1, RAID10, RAID5 and RAID6)", store.ErrInvalidArgument, level)
 	}
 	if disks < n {
 		return fmt.Errorf("%w: %s requires at least %d disks", store.ErrInvalidArgument, level, n)
@@ -871,7 +901,7 @@ func (f *Fake) RemoveMember(_ context.Context, handle string) error {
 	return done(notFound("%s is not in an array", handle))
 }
 
-func (f *Fake) StartDegraded(_ context.Context, name string) error {
+func (f *Fake) StartDegraded(_ context.Context, name string, force bool) error {
 	done, err := f.begin("StartDegraded")
 	if err != nil {
 		return err
@@ -883,6 +913,9 @@ func (f *Fake) StartDegraded(_ context.Context, name string) error {
 	if _, ok := f.waiting(a); !ok {
 		return done(notFound("array %s is not waiting for members", name))
 	}
+	if a.dirty && a.level == "raid6" && !force { // raid5 has its partial parity log
+		return done(fmt.Errorf("%w: mdadm: not enough to start the array while not clean", dataplane.ErrDirtyDegraded))
+	}
 	var all []string
 	for _, d := range f.disks {
 		all = append(all, d.handle)
@@ -890,7 +923,7 @@ func (f *Fake) StartDegraded(_ context.Context, name string) error {
 	if !f.assemble(a, all, true) {
 		return done(fmt.Errorf("array %s has no current member", name))
 	}
-	a.running = true
+	a.running, a.dirty = true, false
 	return done(nil)
 }
 

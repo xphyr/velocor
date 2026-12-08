@@ -82,8 +82,11 @@ type Plane interface {
 	// ClearWriteFailed clears an array member's failed-write flag (ArrayMember.WriteFailed),
 	// once an operator has decided to keep the disk.
 	ClearWriteFailed(ctx context.Context, member string) error
-	// StartDegraded starts an array that is waiting for missing members without them.
-	StartDegraded(ctx context.Context, array string) error
+	// StartDegraded starts an array that is waiting for missing members without them. A parity
+	// array that also stopped uncleanly (and keeps no log of its parity) is refused with
+	// ErrDirtyDegraded unless force, which accepts that the stripes written as it stopped may
+	// come back wrong for a missing member.
+	StartDegraded(ctx context.Context, array string, force bool) error
 	// RebuildLimit and SetRebuildLimit read and set the rebuild bandwidth limit for all arrays
 	// in MB/s (0 = unlimited).
 	RebuildLimit(ctx context.Context) (uint32, error)
@@ -395,6 +398,11 @@ var (
 	ErrQuiesceTimeout = errors.New("timed out quiescing I/O")
 	// ErrUnsupported: the data plane can't do this.
 	ErrUnsupported = errors.New("not supported by the data plane")
+	// ErrDirtyDegraded: a parity array that is missing members wasn't stopped cleanly, and keeps
+	// no log of its parity (RAID6): the stripes written as it stopped may have parity that
+	// doesn't match their data, and so what it computes for a missing member there may be wrong.
+	// StartDegraded with force starts it anyway.
+	ErrDirtyDegraded = errors.New("the array was not stopped cleanly and is missing members")
 	// ErrCBTUnsupported: the data plane can't report allocated or changed blocks.
 	ErrCBTUnsupported = errors.New("changed-block tracking is not supported by the data plane")
 )

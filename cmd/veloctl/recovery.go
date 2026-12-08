@@ -176,12 +176,13 @@ func runPoolImport(cfg *cliConfig, args []string) error {
 	case "import":
 		fs := flag.NewFlagSet("pool import", flag.ExitOnError)
 		name := fs.String("name", "", "Import the pool under this name (when its name is taken here)")
-		degraded := fs.Bool("allow-degraded", false, "Start a RAID1 pool that is missing disks without them")
+		degraded := fs.Bool("allow-degraded", false, "Start a pool that is missing disks without them")
+		force := fs.Bool("force", false, "With --allow-degraded: start a RAID6 that also wasn't shut down cleanly")
 		id, err := parseWithID(fs, args[1:])
 		if err != nil {
-			return fmt.Errorf("usage: veloctl pool import <pool-id> [--name <name>] [--allow-degraded]")
+			return fmt.Errorf("usage: veloctl pool import <pool-id> [--name <name>] [--allow-degraded [--force]]")
 		}
-		resp, err := cfg.request("POST", "/api/v1/pool-imports", map[string]any{"pool_id": id, "name": *name, "allow_degraded": *degraded})
+		resp, err := cfg.request("POST", "/api/v1/pool-imports", map[string]any{"pool_id": id, "name": *name, "allow_degraded": *degraded, "force": *force})
 		if err != nil {
 			return err
 		}

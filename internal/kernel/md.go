@@ -35,9 +35,9 @@ func New(r Runner) *Plane {
 // ArraySpec describes an md array to create.
 type ArraySpec struct {
 	Name    string   // array name: DevRoot/md/<Name>
-	Level   string   // "raid0", "raid1" or "raid10"
+	Level   string   // "raid0", "raid1", "raid10", "raid5" or "raid6"
 	Devices []string // member block devices
-	// ChunkKB is the chunk size of a striped level (raid0, raid10); 0 leaves mdadm's default.
+	// ChunkKB is the chunk size of a striped level (all but raid1); 0 leaves mdadm's default.
 	ChunkKB uint32
 	// AssumeClean skips the initial resync. Only for tests: a production array resyncs so the
 	// members agree before data is written (md's write-intent bitmap keeps later resyncs short).
@@ -47,23 +47,35 @@ type ArraySpec struct {
 // ArrayPath is where an array named name appears.
 func (p *Plane) ArrayPath(name string) string { return filepath.Join(p.DevRoot, "md", name) }
 
-// CreateArray creates and starts an md array with 1.2 metadata and an internal write-intent
-// bitmap (resync after an unclean stop covers only dirty regions). It returns the array's UUID.
+// minDevices is the fewest members mdadm takes for a level.
+var minDevices = map[string]int{"raid0": 1, "raid1": 2, "raid10": 2, "raid5": 3, "raid6": 4}
+
+// CreateArray creates and starts an md array with 1.2 metadata. Redundant levels get an internal
+// write-intent bitmap (resync after an unclean stop covers only dirty regions), except raid5,
+// which gets md's partial parity log instead (TODO.md L-3): a stripe written when the power went
+// has its parity put right from the log at the next start, so a raid5 that stopped dirty and is
+// missing a disk can still start safely (md has no PPL for raid6, which keeps the bitmap; the two
+// exclude each other). It returns the array's UUID.
 // A read error a good copy can't fix fails only that read; on the last in-sync member md returns
 // the error to the reader and keeps the array running (TODO.md P0-7, checked by
 // TestLastCopyReadErrorKeepsThePool).
 func (p *Plane) CreateArray(ctx context.Context, s ArraySpec) (string, error) {
 	defer p.DropInventory()
-	if s.Level != "raid0" && s.Level != "raid1" && s.Level != "raid10" {
+	n, ok := minDevices[s.Level]
+	if !ok {
 		return "", fmt.Errorf("unsupported level %q", s.Level)
 	}
-	if len(s.Devices) < 2 && s.Level != "raid0" {
-		return "", fmt.Errorf("an array needs at least two devices, got %d", len(s.Devices))
+	if len(s.Devices) < n {
+		return "", fmt.Errorf("a %s array needs at least %d devices, got %d", s.Level, n, len(s.Devices))
 	}
 	args := []string{"--create", p.ArrayPath(s.Name), "--name=" + s.Name, "--homehost=any",
 		"--level=" + s.Level, "--raid-devices=" + strconv.Itoa(len(s.Devices)),
 		"--metadata=1.2", "--run", "--quiet"}
-	if s.Level != "raid0" { // raid0 has no redundancy to resync, so no bitmap
+	switch s.Level {
+	case "raid0": // no redundancy to resync, so no bitmap
+	case "raid5":
+		args = append(args, "--consistency-policy=ppl")
+	default:
 		args = append(args, "--bitmap=internal")
 	}
 	if len(s.Devices) == 1 {
@@ -89,12 +101,43 @@ func (p *Plane) CreateArray(ctx context.Context, s ArraySpec) (string, error) {
 // AssembleArray starts an existing array from its members. Without allowDegraded mdadm starts it
 // only with every member present (an operator decides on a degraded start: TODO.md P1-8).
 func (p *Plane) AssembleArray(ctx context.Context, name, uuid string, devices []string, allowDegraded bool) error {
+	return p.assemble(ctx, name, uuid, devices, allowDegraded, false)
+}
+
+// AssembleArrayForced starts a parity array that is missing members although it wasn't stopped
+// cleanly (ErrDirtyDegraded): mdadm marks it clean, so md starts it without the resync it can't
+// do. Parity of the stripes being written when it stopped may be wrong, and so may whatever md
+// computes from it for a missing member there.
+func (p *Plane) AssembleArrayForced(ctx context.Context, name, uuid string, devices []string) error {
+	return p.assemble(ctx, name, uuid, devices, true, true)
+}
+
+// ErrDirtyDegraded is md refusing to start a raid5 or raid6 (without a partial parity log) that
+// is missing members and wasn't stopped cleanly: the parity of the stripes written when it
+// stopped may not match their data, so what it computes for a missing member there may be wrong.
+var ErrDirtyDegraded = errors.New("md won't start a dirty degraded parity array")
+
+func (p *Plane) assemble(ctx context.Context, name, uuid string, devices []string, allowDegraded, force bool) error {
 	defer p.DropInventory()
 	args := []string{"--assemble", p.ArrayPath(name), "--uuid=" + uuid, "--quiet"}
 	if allowDegraded {
 		args = append(args, "--run")
 	}
+	if force {
+		args = append(args, "--force")
+	}
 	_, err := p.Run.Run(ctx, "mdadm", append(args, devices...)...)
+	return dirtyDegraded(err)
+}
+
+// dirtyDegraded tells md's refusal to start a dirty degraded parity array (mdadm: "not enough to
+// start the array while not clean"; the kernel: "cannot start dirty degraded array") from other
+// failures.
+func dirtyDegraded(err error) error {
+	var ce *CommandError
+	if errors.As(err, &ce) && (strings.Contains(ce.Stderr, "while not clean") || strings.Contains(ce.Stderr, "dirty degraded")) {
+		return fmt.Errorf("%w: %w", ErrDirtyDegraded, err)
+	}
 	return err
 }
 
@@ -120,10 +163,27 @@ func (p *Plane) RemoveMember(ctx context.Context, name, dev string) error {
 // GrowArray makes the array use all of its members' room: once every member of a RAID1 was
 // replaced by a larger disk, md's own sizes of them (dev-*/size) cover the larger disks but the
 // array still uses the old size until told.
+//
+// md doesn't resize a raid5 with a partial parity log, so the log is turned off first. It stays
+// off until md has synced the new room: turning it on while that sync runs deadlocks md (the
+// sync waits for stripes the switch lost; seen on kernel 7.2). The caller turns it back on once
+// the array is idle (SetConsistencyPolicy).
 func (p *Plane) GrowArray(ctx context.Context, name string) error {
 	defer p.DropInventory()
+	if st, err := p.ArrayStatus(name); err == nil && st.ConsistencyPolicy == "ppl" {
+		if err := p.writeMD(name, "consistency_policy", "resync"); err != nil {
+			return fmt.Errorf("turn off the partial parity log of %s to grow it: %w", name, err)
+		}
+	}
 	_, err := p.Run.Run(ctx, "mdadm", "--grow", p.ArrayPath(name), "--size=max")
 	return err
+}
+
+// SetConsistencyPolicy sets how md keeps a redundant array consistent across an unclean stop:
+// "ppl" (raid5's partial parity log), "bitmap", "resync". Only while no sync runs (GrowArray).
+func (p *Plane) SetConsistencyPolicy(name, policy string) error {
+	defer p.DropInventory()
+	return p.writeMD(name, "consistency_policy", policy)
 }
 
 // ClearMemberFlags clears flags md set on a member (e.g. "write_error", "want_replacement"),
@@ -182,8 +242,14 @@ type ArrayStatus struct {
 	ChunkSectors   uint64 // chunk size of a striped level (raid0, raid10), in sectors
 	// ComponentSectors is how much of each member the array uses (md's component_size).
 	ComponentSectors uint64
-	Layout           int // raid10: md's layout number (0x102: near-2)
-	Members          []MemberStatus
+	Layout           int // md's layout number (raid10 0x102: near-2; raid5/6 2: left-symmetric)
+	// ConsistencyPolicy is how md keeps the array consistent across an unclean stop: "ppl",
+	// "bitmap", "resync", "journal", or "none" (raid0).
+	ConsistencyPolicy string
+	// ResyncStart is where md's pending resync starts (sectors), or "none" when the members
+	// are in sync: a grow leaves the new room to sync.
+	ResyncStart string
+	Members     []MemberStatus
 }
 
 // SectorRange is a range of 512-byte sectors.
@@ -241,7 +307,9 @@ func (p *Plane) ArrayStatus(name string) (*ArrayStatus, error) {
 		ArrayState: rd("array_state"),
 		SyncAction: rd("sync_action"),
 
-		LastSyncAction: rd("last_sync_action"),
+		LastSyncAction:    rd("last_sync_action"),
+		ConsistencyPolicy: rd("consistency_policy"),
+		ResyncStart:       rd("resync_start"),
 	}
 	st.RaidDisks, _ = strconv.Atoi(rd("raid_disks"))
 	st.Degraded, _ = strconv.Atoi(rd("degraded"))
@@ -426,7 +494,7 @@ func parseExamineScan(out string) []ExaminedArray {
 func (p *Plane) RunArray(ctx context.Context, name string) error {
 	defer p.DropInventory()
 	_, err := p.Run.Run(ctx, "mdadm", "--run", p.ArrayPath(name))
-	return err
+	return dirtyDegraded(err)
 }
 
 // MemberRole returns a device's slot in its array from its md metadata, or -1 for a spare (or

@@ -332,6 +332,8 @@ const (
 	RaidLevel0           RaidLevel = "RAID0"
 	RaidLevel1           RaidLevel = "RAID1"
 	RaidLevel10          RaidLevel = "RAID10"
+	RaidLevel5           RaidLevel = "RAID5" // single parity, with md's partial parity log (L-3)
+	RaidLevel6           RaidLevel = "RAID6" // double parity
 )
 
 // CompressionAlgorithm names compression algorithms (not implemented: FilterPolicy).
@@ -544,8 +546,8 @@ type Pool struct {
 	UnreadableBytes uint64 `json:"unreadable_bytes,omitempty"`
 	// LostData is what the unreadable part held, where the data plane worked it out.
 	LostData []LostExtent `json:"lost_data,omitempty"`
-	// GrowableBytes is how much larger the pool's array can be made (POST .../grow): its disks
-	// were all replaced by larger ones. Only from GrowMinBytes, so that a replacement a little
+	// GrowableBytes is how much larger the pool's arrays can be made (POST .../grow): the disks
+	// of one were all replaced by larger ones. Only from GrowMinBytes, so that a replacement a little
 	// larger than its disk doesn't offer a growth of a few MiB.
 	GrowableBytes uint64 `json:"growable_bytes,omitempty"`
 
