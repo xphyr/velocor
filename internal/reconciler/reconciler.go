@@ -148,6 +148,14 @@ func (p *pass) degrade(resource, reason string) {
 	p.errs = append(p.errs, resource+": "+reason)
 }
 
+// Exclusive runs fn while no pass runs, for an API change whose steps a pass mustn't see halfway
+// (an array added to a pool: L-7). fn must not start a pass itself.
+func (r *Reconciler) Exclusive(fn func() error) error {
+	r.passMu.Lock()
+	defer r.passMu.Unlock()
+	return fn()
+}
+
 // ReconcileOnce executes a full topological reconciliation pass across Disks, Pools,
 // Volumes, and SAN Exports. Concurrent callers wait for the in-flight pass.
 func (r *Reconciler) ReconcileOnce(ctx context.Context) (State, error) {
@@ -434,38 +442,54 @@ func (r *Reconciler) reconcilePools(ctx context.Context, p *pass, examined bool)
 			p.degrade(res, reason)
 		}
 
-		// 1. The array (assembled by Settle from its metadata on the disks): member states
-		// and RAID-level health.
-		ri := slices.IndexFunc(raids, func(rb dataplane.Array) bool { return rb.Name == pool.ArrayName })
-		raidOnline := false
-		members := store.PoolMembers(pool)
+		// 1. The arrays (assembled by Settle from their metadata on the disks): member states
+		// and RAID-level health. A pool spans one or more (L-7); it runs only with all of them.
+		arrays := store.PoolArrays(pool)
+		prev := store.PoolMembers(pool)
+		raidOnline, seen := true, false
+		var members []store.PoolMember
 		var unreadable, growable uint64
-		var lost []store.LostExtent
-		if ri >= 0 {
-			v := r.viewRaid(ctx, pool, &raids[ri], raids, disks, devs)
-			raidOnline, members = v.online, v.members
+		var damaged []string // arrays with data no member can supply
+		for k, name := range arrays {
+			local, base := store.ArrayMembers(prev, k)
+			ri := slices.IndexFunc(raids, func(rb dataplane.Array) bool { return rb.Name == name })
+			if ri < 0 {
+				raidOnline = false
+				var present int
+				local, present = r.absentMembers(local, devs)
+				members = append(members, local...)
+				fail(store.HealthStatusUnavailable, fmt.Sprintf("array %s isn't assembled (%d/%d member disks present)",
+					name, present, len(local)))
+				continue
+			}
+			seen = true
+			v := r.viewRaid(ctx, local, base, k, &raids[ri], raids, disks, devs)
+			raidOnline = raidOnline && v.online
+			members = append(members, v.members...)
 			for _, reason := range v.reasons {
 				fail(v.health, reason)
 			}
 			if v.health != store.HealthStatusOnline && len(v.reasons) == 0 {
-				fail(v.health, "RAID "+pool.ArrayName+" is "+string(v.health))
+				fail(v.health, "RAID "+name+" is "+string(v.health))
 			}
 			if rs := raids[ri].Resync; rs != nil {
 				// Not a fault: both copies are readable, md makes them agree (docs/review-history.md
 				// P2-10). Said so that a slow pool after a crash has its reason.
 				reasons = append(reasons, fmt.Sprintf("RAID %s is resyncing its copies (%d%%; all of a new array, the regions "+
-					"being written at an unclean stop) and serves I/O meanwhile", pool.ArrayName, rs.Percent))
+					"being written at an unclean stop) and serves I/O meanwhile", name, rs.Percent))
 			}
-			unreadable = raids[ri].UnreadableBytes
-			if raids[ri].GrowableBytes >= store.GrowMinBytes {
-				growable = raids[ri].GrowableBytes
+			unreadable += raids[ri].UnreadableBytes
+			if raids[ri].UnreadableBytes > 0 {
+				damaged = append(damaged, name)
 			}
-			lost = r.badBlocks(ctx, p, pool, members, unreadable, fail)
-		} else {
-			var present int
-			members, present = r.absentMembers(members, devs)
-			fail(store.HealthStatusUnavailable, fmt.Sprintf("array %s isn't assembled (%d/%d member disks present)",
-				pool.ArrayName, present, len(members)))
+			growable += raids[ri].GrowableBytes
+		}
+		if growable < store.GrowMinBytes {
+			growable = 0
+		}
+		var lost []store.LostExtent
+		if seen {
+			lost = r.badBlocks(ctx, p, pool, members, unreadable, damaged, fail)
 		}
 
 		// 2. The thin pool.
@@ -512,7 +536,7 @@ func (r *Reconciler) reconcilePools(ctx context.Context, p *pass, examined bool)
 			}
 			changed := cur.HealthStatus != health || cur.StatusMessage != msg || cur.Durability != durability
 			cur.Durability = durability
-			if ri >= 0 && (cur.UnreadableBytes != unreadable || !slices.Equal(cur.LostData, lost)) {
+			if seen && (cur.UnreadableBytes != unreadable || !slices.Equal(cur.LostData, lost)) {
 				changed = true
 				cur.UnreadableBytes, cur.LostData = unreadable, lost
 			}
@@ -528,7 +552,7 @@ func (r *Reconciler) reconcilePools(ctx context.Context, p *pass, examined bool)
 				changed = true
 				cur.ThinMetadataBytes, cur.ThinMetadataUsedBytes = metaTotal, metaUsed
 			}
-			if lvs != nil && (cur.TotalBytes != total || cur.FreeBytes != free) {
+			if lvs != nil && (cur.TotalBytes != total || cur.FreeBytes != free || cur.AllocatedBytes != total-min(free, total)) {
 				changed = true
 				cur.TotalBytes, cur.FreeBytes = total, free
 				cur.AllocatedBytes = 0
@@ -556,7 +580,7 @@ func (r *Reconciler) reconcilePools(ctx context.Context, p *pass, examined bool)
 // snapshots it held are named, and those volumes DEGRADED too. Where only some copies have
 // them, the pool has a copy fewer there: a note, as replacing the disk restores it.
 func (r *Reconciler) badBlocks(ctx context.Context, p *pass, pool *store.Pool, members []store.PoolMember, unreadable uint64,
-	fail func(store.HealthStatus, string)) []store.LostExtent {
+	damaged []string, fail func(store.HealthStatus, string)) []store.LostExtent {
 	if unreadable == 0 {
 		for _, m := range members {
 			switch {
@@ -572,10 +596,14 @@ func (r *Reconciler) badBlocks(ctx context.Context, p *pass, pool *store.Pool, m
 	}
 	msg := fmt.Sprintf("%s of the pool can't be read from any disk (bad blocks recorded on every copy): the data there is lost, and reading it fails until it is written again",
 		store.HumanBytes(unreadable))
-	found, err := r.dp.LostData(ctx, pool.ArrayName)
-	if err != nil {
-		fail(store.HealthStatusDegraded, msg+"; what it held couldn't be worked out ("+err.Error()+"): restore the affected volumes from backups")
-		return nil
+	var found []dataplane.LostExtent
+	for _, array := range damaged {
+		f, err := r.dp.LostData(ctx, array)
+		if err != nil {
+			fail(store.HealthStatusDegraded, msg+"; what it held couldn't be worked out ("+err.Error()+"): restore the affected volumes from backups")
+			return nil
+		}
+		found = append(found, f...)
 	}
 	lost, what := r.describeLost(p, found)
 	if len(what) > 0 {
@@ -716,7 +744,13 @@ func leftPool(d *store.Disk, pools []*store.Pool, raids []dataplane.Array) *stor
 			continue
 		}
 		if slices.Contains(p.DiskIDs, d.ID) {
-			ri := slices.IndexFunc(raids, func(rb dataplane.Array) bool { return rb.Name == p.ArrayName })
+			array := p.ArrayName // the array of the disk's slot (a pool may span several: L-7)
+			for _, m := range store.PoolMembers(p) {
+				if m.DiskID == d.ID && m.Array > 0 && m.Array <= len(p.MoreArrays) {
+					array = p.MoreArrays[m.Array-1]
+				}
+			}
+			ri := slices.IndexFunc(raids, func(rb dataplane.Array) bool { return rb.Name == array })
 			rebuilding := slices.ContainsFunc(store.PoolMembers(p), func(m store.PoolMember) bool {
 				return m.DiskID == d.ID && m.State == store.MemberStateRebuilding
 			})

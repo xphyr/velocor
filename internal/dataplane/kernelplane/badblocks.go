@@ -204,16 +204,23 @@ func (p *Plane) lostData(ctx context.Context, array string, u unreadable) ([]dat
 	if err != nil {
 		return nil, err
 	}
-	i := slices.IndexFunc(vgs, func(vg kernel.VG) bool { return p.arrayName(vg.PV) == array })
-	if i < 0 { // no volume group on it (yet): nothing to map onto
+	// The volume group with a PV on this array (a pool may span several arrays: L-7).
+	vg, pv := "", ""
+	for _, g := range vgs {
+		for _, d := range g.PVs {
+			if p.arrayName(d) == array {
+				vg, pv = g.Name, d
+			}
+		}
+	}
+	if vg == "" { // no volume group on it (yet): nothing to map onto
 		return []dataplane.LostExtent{{Kind: dataplane.LostUnlocated, Length: u.sectors * 512}}, nil
 	}
-	vg := vgs[i].Name
 	ranges := make([]kernel.Extent, len(u.ranges))
 	for i, r := range u.ranges {
 		ranges[i] = kernel.Extent{Offset: r.Start * 512, Length: r.Sectors * 512}
 	}
-	owners, err := p.k.RangeOwners(ctx, vg, thinLV, ranges)
+	owners, err := p.k.RangeOwners(ctx, vg, pv, thinLV, ranges)
 	if err != nil {
 		return nil, err
 	}

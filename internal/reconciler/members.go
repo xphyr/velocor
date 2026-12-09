@@ -60,7 +60,7 @@ func (r *Reconciler) absentMembers(members []store.PoolMember, devs map[string]d
 		if m.State == store.MemberStateFailed || m.State == store.MemberStateMissing {
 			continue
 		}
-		out[i] = store.PoolMember{Slot: m.Slot, DiskID: m.DiskID, State: store.MemberStateMissing, NeedsReplacement: m.NeedsReplacement}
+		out[i] = store.PoolMember{Slot: m.Slot, Array: m.Array, DiskID: m.DiskID, State: store.MemberStateMissing, NeedsReplacement: m.NeedsReplacement}
 	}
 	return out, present
 }
@@ -69,9 +69,11 @@ func (r *Reconciler) absentMembers(members []store.PoolMember, devs map[string]d
 // The data plane is the source of truth for slot membership; the store supplies which disk a
 // now-empty slot held. md resumes an interrupted rebuild itself (after a restart too), so a
 // rebuild target that is gone from the array failed: FAILED, and never re-added on its own.
-func (r *Reconciler) viewRaid(ctx context.Context, pool *store.Pool, rb *dataplane.Array,
+//
+// prev are the pool's members in this array (its array k, whose first slot is the pool's slot
+// base), in the array's slot order.
+func (r *Reconciler) viewRaid(ctx context.Context, prev []store.PoolMember, base, k int, rb *dataplane.Array,
 	raids []dataplane.Array, disks []*store.Disk, devs map[string]dataplane.Device) raidView {
-	prev := store.PoolMembers(pool)
 	diskByHandle := map[string]*store.Disk{}
 	diskByID := map[string]*store.Disk{}
 	for _, d := range disks {
@@ -85,7 +87,7 @@ func (r *Reconciler) viewRaid(ctx context.Context, pool *store.Pool, rb *datapla
 	v.online = state == "online"
 
 	for i, b := range rb.Members {
-		m := store.PoolMember{Slot: i}
+		m := store.PoolMember{Slot: base + i, Array: k}
 		if i < len(prev) {
 			m.DiskID = prev[i].DiskID
 		}

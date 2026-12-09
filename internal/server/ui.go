@@ -42,6 +42,7 @@ const embeddedOpenAPIJSON = `{
     "/api/v1/disks:scan": { "post": { "summary": "Rescan PCIe and block devices" } },
     "/api/v1/disks/{id}": { "get": { "summary": "Get disk (incl. write_cache, durability)" }, "patch": { "summary": "Declare power_loss_protected / set write_cache_policy (DISABLED keeps the drive's volatile write cache off)" } },
     "/api/v1/pools": { "get": { "summary": "List pools (RAID array + thin pool)" }, "post": { "summary": "Create storage pool" } },
+    "/api/v1/pools/{id}/arrays": { "post": { "summary": "Add disks to a pool {disk_ids}: they become another array of its RAID level and the thin pool grows onto it (admin)" } },
     "/api/v1/volumes": { "get": { "summary": "List logical volumes" }, "post": { "summary": "Create logical volume (idempotent)" } },
     "/api/v1/snapshots": { "get": { "summary": "List snapshots" } },
     "/api/v1/portals": { "get": { "summary": "List SAN portals" }, "post": { "summary": "Create SAN portal" } },
@@ -58,6 +59,7 @@ const embeddedOpenAPIJSON = `{
     "/api/v1/system/status": { "get": { "summary": "Get node, data plane, reconciler status and configuration warnings" } },
     "/api/v1/system/reconcile": { "post": { "summary": "Trigger immediate state reconciliation" } },
     "/api/v1/system/iostats": { "get": { "summary": "Query real-time I/O statistics of the data plane's devices (?device=)" } },
+    "/api/v1/audit": { "get": { "summary": "Audit log, newest first (admin): API changes, sign-ins, database downloads (?before=&limit=&since=&until=&actor=&result=&q=)" } },
     "/api/v1/system/containers": { "get": { "summary": "List the appliance's containers (read-only; they change with the OS image)" } }
   }
 }`

@@ -313,6 +313,24 @@ veloctl system status
 
 `VELOCOR_INSECURE=true` (or `--insecure`) skips certificate verification entirely; use it only in a lab.
 
+**Audit log.** The appliance records every change made through the API (and so through the Web
+UI, `veloctl` and the CSI driver), every sign-in attempt and every database download: when, who
+(user or `token:<name>`), from which address, the route and path, the request body with
+passwords, tokens, keys and URLs replaced, and the result. Reads aren't recorded, nor are
+requests without valid credentials (other than sign-ins). Admins see it on the Web UI's
+**Audit** page or with `veloctl audit`:
+
+```bash
+veloctl audit --since 24h                  # the last day's changes
+veloctl audit --result denied --since 7d   # refused requests and failed sign-ins
+veloctl audit --actor token:nvw-csi --q exports --details
+```
+
+The log is kept in `/var/lib/velocor/audit.db`, apart from the configuration database: a
+database restore doesn't roll it back, and configuration backups don't include it. Entries are
+kept for a year, at most 100,000 of them (the oldest go first). Each entry is also written to
+velod's journal (`audit` lines), for forwarding to a central log.
+
 ### 2. Discover & Claim Physical Disks
 
 ```bash
@@ -360,8 +378,14 @@ veloctl pool scrub <pool-id> --start                   # scrub now, outside the 
 A RAID1 pool grows once each of its disks has been replaced by a larger one (`veloctl pool
 replace`, one disk at a time, waiting for each rebuild): the pool then shows how much room it
 has to grow (`growable_bytes`, from 1 GiB), and `veloctl pool grow <pool-id>` (or Grow on the
-pool's page) makes the RAID use the larger disks and adds the space to the pool, online. Adding
-disks to a pool isn't possible yet.
+pool's page) makes the RAID use the larger disks and adds the space to the pool, online.
+
+Disks added to a pool become another array of its RAID level (`veloctl pool add-disks <pool-id>
+--disks d5,d6`, or Add disks on the pool's page; the disks must be claimed): the pool's space
+grows onto it while volumes keep serving I/O, and new data spreads over both arrays, as in a
+RAID10. The pool then needs every one of its arrays: a pool of mirrors survives a disk lost in
+each array, not both disks of one. An array can't be removed from a pool again, and adding disks
+is refused while an array is degraded or rebuilding.
 
 A disk that failed a write but stayed in its RAID is flagged for replacement
 (`needs_replacement`) until it is replaced; `veloctl pool clear-replacement <pool-id> <disk-id>`

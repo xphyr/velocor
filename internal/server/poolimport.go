@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -28,11 +29,14 @@ func WithMetaDevice(dev meta.Device) Option {
 	return func(s *Server) { s.metaDev = dev }
 }
 
-// ImportCandidate is a pool found on unclaimed disks.
+// ImportCandidate is a pool found on unclaimed disks: its arrays' disks (a pool may span
+// several arrays: L-7), counted together.
 type ImportCandidate struct {
-	PoolID     string         `json:"pool_id"`
-	RaidName   string         `json:"raid_name"`
-	RaidUUID   string         `json:"raid_uuid"`
+	PoolID   string `json:"pool_id"`
+	RaidName string `json:"raid_name"`
+	RaidUUID string `json:"raid_uuid"`
+	// Arrays are the pool's arrays found, in the pool's order (the first one first).
+	Arrays     []ImportArray  `json:"arrays"`
 	RaidLevel  string         `json:"raid_level"`
 	Members    int            `json:"members"`
 	Present    int            `json:"present"`
@@ -44,9 +48,33 @@ type ImportCandidate struct {
 	Reason     string         `json:"reason,omitempty"`
 }
 
+// ImportArray is one array of a candidate.
+type ImportArray struct {
+	Name     string `json:"name"`
+	UUID     string `json:"uuid"`
+	Members  int    `json:"members"`
+	Present  int    `json:"present"`
+	Complete bool   `json:"complete"`
+}
+
+// arrayOrder sorts a pool's array names as the pool has them: "raid_<pool>" first, then the
+// added "raid_<pool>_<n>" by n.
+func arrayOrder(name string) int {
+	_, n, ok := strings.Cut(strings.TrimPrefix(name, "raid_"), "_")
+	if !ok {
+		return 0
+	}
+	i, err := strconv.Atoi(n)
+	if err != nil {
+		return 1 << 30
+	}
+	return i
+}
+
 // ImportMember is one disk of a candidate.
 type ImportMember struct {
 	DiskID string `json:"disk_id"`
+	Array  string `json:"array,omitempty"`
 	Serial string `json:"serial_number,omitempty"`
 	Slot   *int   `json:"slot,omitempty"` // from the array metadata
 	// Stale: the disk's superblock is older than its array's (it left the array earlier).
@@ -126,48 +154,69 @@ func (s *Server) importCandidates() ([]ImportCandidate, map[string][]dataplane.D
 		}
 	}
 
-	out := []ImportCandidate{}
 	members := map[string][]dataplane.DiskMember{}
+	byPool := map[string]*ImportCandidate{}
+	var pools []string
 	for _, uuid := range order {
 		a := arrays[uuid]
 		members[uuid] = a.Members
-		c := ImportCandidate{
-			PoolID:    strings.TrimPrefix(a.Name, "raid_"),
-			RaidName:  a.Name,
-			RaidUUID:  uuid,
-			RaidLevel: string(a.Level),
-			Members:   a.Slots,
-			SeqNumber: a.Generation,
-			SizeBytes: a.SizeBytes,
+		id := store.ArrayPoolID(a.Name)
+		c := byPool[id]
+		if c == nil {
+			c = &ImportCandidate{PoolID: id, RaidLevel: string(a.Level), Importable: true}
+			byPool[id] = c
+			pools = append(pools, id)
 		}
+		ia := ImportArray{Name: a.Name, UUID: uuid, Members: a.Slots}
 		for _, m := range a.Members {
-			im := ImportMember{DiskID: m.Disk.ID, Serial: m.Disk.SerialNumber, Stale: m.Stale}
+			im := ImportMember{DiskID: m.Disk.ID, Serial: m.Disk.SerialNumber, Stale: m.Stale, Array: a.Name}
 			if m.Slot >= 0 {
 				slot := m.Slot
 				im.Slot = &slot
 			}
 			if !m.Stale {
-				c.Present++
+				ia.Present++
 			}
 			c.Disks = append(c.Disks, im)
 		}
-		slices.SortFunc(c.Disks, func(a, b ImportMember) int { return strings.Compare(a.DiskID, b.DiskID) })
-		c.Complete = c.Present >= a.Current
-		c.Importable = true
+		ia.Complete = ia.Present >= a.Current
+		c.Arrays = append(c.Arrays, ia)
+		c.Members += a.Slots
+		c.Present += ia.Present
+		c.SeqNumber = max(c.SeqNumber, a.Generation)
+		c.SizeBytes += a.SizeBytes
+		var why string
 		switch {
 		case s.dp == nil || s.dp.CheckLevel(a.Level, a.Slots) != nil:
-			c.Importable, c.Reason = false, "unsupported RAID level "+c.RaidLevel
-		case !c.Complete && !redundant(a.Level):
-			c.Importable, c.Reason = false, fmt.Sprintf("%d of %d members present; a %s array can't run without all of them", c.Present, a.Current, c.RaidLevel)
-		case !c.Complete && c.Present == 0:
-			c.Importable, c.Reason = false, "no current member present"
-		case !c.Complete:
-			c.Reason = fmt.Sprintf("%d of %d members present: imports degraded (allow_degraded)", c.Present, a.Current)
+			c.Importable, why = false, "unsupported RAID level "+string(a.Level)
+		case string(a.Level) != c.RaidLevel:
+			c.Importable, why = false, fmt.Sprintf("its arrays have different RAID levels (%s, %s)", c.RaidLevel, a.Level)
+		case !ia.Complete && !redundant(a.Level):
+			c.Importable, why = false, fmt.Sprintf("%d of %d members of %s present; a %s array can't run without all of them", ia.Present, a.Current, a.Name, a.Level)
+		case !ia.Complete && ia.Present == 0:
+			c.Importable, why = false, "no current member of "+a.Name+" present"
+		case !ia.Complete:
+			why = fmt.Sprintf("%d of %d members of %s present: imports degraded (allow_degraded)", ia.Present, a.Current, a.Name)
 		}
+		if why != "" {
+			c.Reason = strings.TrimPrefix(c.Reason+"; "+why, "; ")
+		}
+	}
+	out := []ImportCandidate{}
+	for _, id := range pools {
+		c := byPool[id]
+		slices.SortFunc(c.Arrays, func(a, b ImportArray) int { return arrayOrder(a.Name) - arrayOrder(b.Name) })
+		c.RaidName, c.RaidUUID = c.Arrays[0].Name, c.Arrays[0].UUID
+		c.Complete = !slices.ContainsFunc(c.Arrays, func(a ImportArray) bool { return !a.Complete })
+		if c.Arrays[0].Name != "raid_"+id {
+			c.Importable = false
+			c.Reason = strings.TrimPrefix(c.Reason+"; the pool's first array (raid_"+id+") isn't on these disks", "; ")
+		}
+		slices.SortFunc(c.Disks, func(a, b ImportMember) int { return strings.Compare(a.DiskID, b.DiskID) })
 		if _, err := s.store.GetPool(c.PoolID); err == nil {
 			c.Importable, c.Reason = false, "a pool with this ID already exists"
 		}
-		out = append(out, c)
+		out = append(out, *c)
 	}
 	slices.SortFunc(out, func(a, b ImportCandidate) int { return strings.Compare(a.PoolID, b.PoolID) })
 	return out, members, nil
@@ -262,7 +311,11 @@ func (s *Server) importPool(ctx context.Context, poolID, rename string, allowDeg
 	// 1. Claim the members (no wipe: they carry our array by design). The data plane
 	//    assembles the array from the claimed disks' metadata.
 	var claimed []*store.Disk
-	for _, f := range found[cand.RaidUUID] {
+	var onDisks []dataplane.DiskMember
+	for _, a := range cand.Arrays {
+		onDisks = append(onDisks, found[a.UUID]...)
+	}
+	for _, f := range onDisks {
 		if f.Stale {
 			continue // a disk that left the array stays unclaimed
 		}
@@ -279,11 +332,16 @@ func (s *Server) importPool(ctx context.Context, poolID, rename string, allowDeg
 	// From here a failure undoes only the database records. The disks stay claimed and the
 	// array assembled, and a retry carries on from there.
 
-	// 2. Wait for the array, start it degraded if asked, then wait for the thin pool.
-	raid, err := s.waitForRaid(ctx, cand.RaidName, allowDegraded)
-	if err != nil {
-		return nil, err
+	// 2. Wait for the arrays, start them degraded if asked, then wait for the thin pool.
+	var raids []*dataplane.Array
+	for _, a := range cand.Arrays {
+		rb, err := s.waitForRaid(ctx, a.Name, allowDegraded)
+		if err != nil {
+			return nil, err
+		}
+		raids = append(raids, rb)
 	}
+	raid := raids[0]
 	lvsName := "lvs_" + poolID
 	var lvs *dataplane.ThinPool
 	for deadline := time.Now().Add(30 * time.Second); ; {
@@ -293,7 +351,12 @@ func (s *Server) importPool(ctx context.Context, poolID, rename string, allowDeg
 			break
 		}
 		if time.Now().After(deadline) {
-			return nil, fmt.Errorf("thin pool %s did not come up on array %s", lvsName, cand.RaidName)
+			names := make([]string, len(cand.Arrays))
+			for i, a := range cand.Arrays {
+				names[i] = a.Name
+			}
+			return nil, fmt.Errorf("thin pool %s did not come up on %s (a pool that spans more arrays needs them all: are their disks missing?)",
+				lvsName, strings.Join(names, ", "))
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
@@ -355,11 +418,22 @@ func (s *Server) importPool(ctx context.Context, poolID, rename string, allowDeg
 	for _, d := range claimed {
 		diskByHandle[d.Handle] = d.ID
 	}
+	// A slot for each of each array's, in the pool's order; a missing member's is empty.
 	pool.DiskIDs, pool.DetachedDiskIDs, pool.Members = nil, nil, nil
-	for _, b := range raid.Members {
-		if id, ok := diskByHandle[b.Name]; ok {
-			pool.DiskIDs = append(pool.DiskIDs, id)
+	var members []store.PoolMember
+	for k, rb := range raids {
+		for _, b := range rb.Members {
+			m := store.PoolMember{Slot: len(members), Array: k, State: store.MemberStateMissing}
+			if id, ok := diskByHandle[b.Name]; ok {
+				m.DiskID, m.State = id, store.MemberStateActive
+			}
+			members = append(members, m)
 		}
+	}
+	store.SetPoolMembers(&pool, members)
+	pool.MoreArrays = nil
+	for _, a := range cand.Arrays[1:] {
+		pool.MoreArrays = append(pool.MoreArrays, a.Name)
 	}
 	pool.ArrayName, pool.Device, pool.ThinPoolName, pool.ThinPoolUUID = cand.RaidName, cand.RaidName, lvsName, lvs.UUID
 	pool.RaidLevel = store.RaidLevel(strings.ToUpper(raid.Level))

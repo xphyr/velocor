@@ -69,9 +69,16 @@ type Plane interface {
 	RemoveMember(ctx context.Context, member string) error
 	// GrowArray makes an array use all the room its members have (Array.GrowableBytes).
 	GrowArray(ctx context.Context, array string) error
-	// GrowThinPool grows a thin pool into room its array gained (GrowArray), keeping the share
-	// of it a new pool would get, and returns how much the pool's data grew (0: no new room).
+	// GrowThinPool grows a thin pool into room its arrays gained (GrowArray, AddArrayToThinPool),
+	// keeping the share of it a new pool would get, and returns how much the pool's data grew (0:
+	// no new room).
 	GrowThinPool(ctx context.Context, uuid string) (uint64, error)
+	// AddArrayToThinPool gives a thin pool a further array to grow onto (docs/review-history.md
+	// L-7): from then on the pool needs that array to run, as it needs its first. GrowThinPool
+	// then grows the pool onto it. RemoveArrayFromThinPool undoes it while the pool doesn't use
+	// the array yet.
+	AddArrayToThinPool(ctx context.Context, uuid, array string) error
+	RemoveArrayFromThinPool(ctx context.Context, uuid, array string) error
 	// ClearWriteFailed clears an array member's failed-write flag (ArrayMember.WriteFailed),
 	// once an operator has decided to keep the disk.
 	ClearWriteFailed(ctx context.Context, member string) error
@@ -301,8 +308,9 @@ type Scrub struct {
 type ThinPool struct {
 	UUID       string
 	Name       string
-	Array      string // the device it is on
-	ChunkBytes uint32 // allocation unit
+	Array      string   // the array it was created on
+	Arrays     []string // every array it is on (L-7), the first one first
+	ChunkBytes uint32   // allocation unit
 	TotalBytes uint64
 	FreeBytes  uint64
 	// MetadataBytes and MetadataUsedBytes are the thin pool's own metadata (the kernel's

@@ -72,8 +72,8 @@ func (p *Plane) ThinPools(ctx context.Context, name, uuid string) ([]dataplane.T
 	}
 	var out []dataplane.ThinPool
 	for _, vg := range vgs {
-		if name != "" && vg.Name != name || uuid != "" && vg.UUID != uuid {
-			continue
+		if name != "" && vg.Name != name || uuid != "" && vg.UUID != uuid || vg.MissingPVs > 0 {
+			continue // not loaded while one of its arrays is missing (L-7)
 		}
 		i := slices.IndexFunc(lvs, func(lv kernel.LV) bool { return lv.VG == vg.Name && lv.SegType == "thin-pool" && lv.Name == thinLV })
 		if i < 0 {
@@ -81,8 +81,12 @@ func (p *Plane) ThinPools(ctx context.Context, name, uuid string) ([]dataplane.T
 		}
 		pool := lvs[i]
 		used := uint64(float64(pool.Size) * pool.DataPercent / 100)
+		arrays := make([]string, len(vg.PVs))
+		for i, pv := range vg.PVs {
+			arrays[i] = p.arrayName(pv)
+		}
 		out = append(out, dataplane.ThinPool{
-			UUID: vg.UUID, Name: vg.Name, Array: p.arrayName(vg.PV), ChunkBytes: uint32(pool.ChunkSize),
+			UUID: vg.UUID, Name: vg.Name, Array: p.arrayName(vg.PV), Arrays: arrays, ChunkBytes: uint32(pool.ChunkSize),
 			TotalBytes: pool.Size, FreeBytes: pool.Size - min(used, pool.Size),
 			MetadataBytes: pool.MetadataSize, MetadataUsedBytes: uint64(float64(pool.MetadataSize) * pool.MetadataPercent / 100),
 		})
@@ -115,6 +119,40 @@ func (p *Plane) CreateThinPool(ctx context.Context, array, name string) (string,
 		return "", fmt.Errorf("thin pool %s not found after creating it", name)
 	}
 	return pools[0].UUID, nil
+}
+
+// AddArrayToThinPool adds the array to the pool's volume group as another PV (L-7).
+// Idempotent: an array already in the group is left as it is.
+func (p *Plane) AddArrayToThinPool(ctx context.Context, uuid, array string) error {
+	vg, err := p.vgByUUID(ctx, uuid)
+	if err != nil {
+		return err
+	}
+	if slices.ContainsFunc(vg.PVs, func(pv string) bool { return p.arrayName(pv) == array }) {
+		return nil
+	}
+	if _, err := p.k.ArrayStatus(array); err != nil {
+		return notFound("array %s not found", array)
+	}
+	return p.k.ExtendPool(ctx, vg.Name, p.k.ArrayPath(array))
+}
+
+// RemoveArrayFromThinPool takes the array out of the pool's volume group; LVM refuses while
+// anything is allocated on it.
+func (p *Plane) RemoveArrayFromThinPool(ctx context.Context, uuid, array string) error {
+	vg, err := p.vgByUUID(ctx, uuid)
+	if err != nil {
+		return err
+	}
+	for _, pv := range vg.PVs {
+		if p.arrayName(pv) == array {
+			if pv == vg.PV {
+				return fmt.Errorf("%w: array %s holds thin pool %s's start", dataplane.ErrUnsupported, array, vg.Name)
+			}
+			return p.k.ReducePool(ctx, vg.Name, pv)
+		}
+	}
+	return notFound("array %s is not in thin pool %s", array, vg.Name)
 }
 
 // GrowMetadata doubles a thin pool's metadata once it is MetadataGrowAt percent full, as far as
@@ -177,7 +215,7 @@ func (p *Plane) DeleteThinPool(ctx context.Context, uuid, name string) error {
 			return fmt.Errorf("remove the wrapper of %s: %w", lv.Name, err)
 		}
 	}
-	return p.k.RemovePool(ctx, vg.Name, vg.PV)
+	return p.k.RemovePool(ctx, vg.Name, vg.PVs...)
 }
 
 // --- volumes and snapshots ---

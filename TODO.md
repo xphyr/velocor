@@ -36,21 +36,19 @@ doesn't block the rest.
 
 ## Next
 
-- [ ] **L-7 (rest). Pools can't take more disks.** A RAID1 grows onto larger replacement disks
-  (L-7 (b), done); adding disks isn't possible: a second array as another PV of the group, or a
-  reshape (RAID1 to RAID10).
 - [ ] **P1-1 (rest).** Alert delivery to a real email / webhook receiver is untested;
   Slack / PagerDuty-native receivers (webhook covers them through relays).
-- [ ] **A-1. API audit log.** Who changed what and when (logins, creates, deletes, access and
-  network changes), kept on the appliance and visible to administrators; listed as hardening
-  in [docs/ROADMAP.md](docs/ROADMAP.md) and never done.
 - [ ] **T-1. Test gaps.** Killing velod in the middle of a multi-step API operation; the CSI driver
   against a real data plane outside a cluster.
 
 ## Later
 
 - [ ] **L-3. Parity RAID (RAID5/6).** md has both; needs a decision on the write hole (journal or
-  PPL), then power-loss and rebuild tests.
+  PPL), then power-loss and rebuild tests. Pools are already lists of arrays (L-7), so a pool of
+  RAID6 arrays (RAID60) takes no new model.
+- [ ] **L-7 (later). Reshaping an array or taking one out of a pool.** Adding disks adds an array;
+  md can't turn a RAID1 into a RAID10 in place, and an array holding data can't leave its pool
+  (`pvmove` first). Only if asked for.
 - [ ] **P1-6 (feature). High availability.** Two appliances, ANA paths; after the release.
 - [ ] **L-5. Delta OS upgrades.** Each `bootc upgrade` pulls most of the image (rolling base).
   Evaluate ostree static deltas, rechunking, zstd:chunked and OCI layer deltas; measure between

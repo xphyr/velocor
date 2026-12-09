@@ -103,7 +103,7 @@ func (s *Server) scrubTick(ctx context.Context, now time.Time) error {
 
 	recs := map[string]*store.ScrubRecord{}
 	for _, p := range pools {
-		rec, err := s.syncScrub(ctx, p, raids[p.ArrayName], now)
+		rec, err := s.syncScrub(ctx, p, raids, now)
 		if err != nil {
 			s.logger.Warn("scrub: following pool failed", "pool", p.Name, "error", err)
 			continue
@@ -134,7 +134,7 @@ func (s *Server) scrubTick(ctx context.Context, now time.Time) error {
 	// Operator runs interrupted by a restart or a member change resume at once.
 	for _, p := range pools {
 		rec := recs[p.ID]
-		if rec != nil && rec.State == store.ScrubPaused && rec.Manual && scrubEligible(p, raids[p.ArrayName]) == "" {
+		if rec != nil && rec.State == store.ScrubPaused && rec.Manual && scrubEligible(p, raids[scrubArray(p, rec)]) == "" {
 			if err := s.startScrub(ctx, p, rec, true, true, rec.Repair, rec.MaxMBps, now); err != nil {
 				s.logger.Warn("scrub: resuming failed", "pool", p.Name, "error", err)
 			} else {
@@ -153,7 +153,7 @@ func (s *Server) scrubTick(ctx context.Context, now time.Time) error {
 	var due []candidate
 	for _, p := range pools {
 		rec := recs[p.ID]
-		if scrubEligible(p, raids[p.ArrayName]) != "" || (rec != nil && rec.State == store.ScrubRunning) {
+		if scrubEligible(p, raids[scrubArray(p, rec)]) != "" || (rec != nil && rec.State == store.ScrubRunning) {
 			continue
 		}
 		at := scrubDue(p, rec, cfg)
@@ -217,9 +217,19 @@ func (s *Server) raidsByName(ctx context.Context) (map[string]*dataplane.Array, 
 	return out, nil
 }
 
-// syncScrub brings a pool's scrub record up to date with what md reports and returns it (nil
-// if the pool was never scrubbed).
-func (s *Server) syncScrub(ctx context.Context, p *store.Pool, rb *dataplane.Array, now time.Time) (*store.ScrubRecord, error) {
+// scrubArray is the array a pool's scrub run is at: a run checks the pool's arrays one after the
+// other (L-7), the first one first.
+func scrubArray(p *store.Pool, rec *store.ScrubRecord) string {
+	arrays := store.PoolArrays(p)
+	if rec == nil || rec.Array <= 0 || rec.Array >= len(arrays) {
+		return arrays[0]
+	}
+	return arrays[rec.Array]
+}
+
+// syncScrub brings a pool's scrub record up to date with what md reports for the array the run
+// is at and returns it (nil if the pool was never scrubbed).
+func (s *Server) syncScrub(ctx context.Context, p *store.Pool, raids map[string]*dataplane.Array, now time.Time) (*store.ScrubRecord, error) {
 	rec, err := s.store.GetScrubRecord(p.ID)
 	if errors.Is(err, store.ErrNotFound) {
 		rec = nil
@@ -227,7 +237,7 @@ func (s *Server) syncScrub(ctx context.Context, p *store.Pool, rb *dataplane.Arr
 		return nil, err
 	}
 	var sc *dataplane.Scrub
-	if rb != nil {
+	if rb := raids[scrubArray(p, rec)]; rb != nil {
 		sc = rb.Scrub
 	}
 	tracking := rec != nil && rec.State == store.ScrubRunning
@@ -240,10 +250,22 @@ func (s *Server) syncScrub(ctx context.Context, p *store.Pool, rb *dataplane.Arr
 			return nil
 		})
 	case ours:
+		next := false // on to the pool's next array
 		out, err := s.store.MutateScrubRecord(p.ID, func(r *store.ScrubRecord) error {
 			r.Counts = r.Counts.Add(scrubCounts(sc))
 			r.Segment = store.ScrubCounts{}
 			r.OffsetBlocks, r.TotalBlocks, r.UpdatedAt = sc.OffsetBlocks, sc.TotalBlocks, now
+			n := len(store.PoolArrays(p))
+			switch {
+			case sc.State == dataplane.ScrubCompleted && r.Array+1 < n:
+				// The run carries on with the next array: as a paused run, which the scheduler
+				// resumes (an operator's at once, a scheduled one in its window).
+				r.Array++
+				r.State, r.OffsetBlocks, r.TotalBlocks, next = store.ScrubPaused, 0, 0, true
+				r.Note = fmt.Sprintf("array %d of %d checked; the next one follows", r.Array, n)
+				r.Stopping = ""
+				return nil
+			}
 			switch sc.State {
 			case dataplane.ScrubCompleted:
 				r.State, r.FinishedAt, r.Note = store.ScrubCompleted, now, ""
@@ -270,7 +292,7 @@ func (s *Server) syncScrub(ctx context.Context, p *store.Pool, rb *dataplane.Arr
 			r.Stopping = ""
 			return nil
 		})
-		if err == nil {
+		if err == nil && !next {
 			s.logScrubEnd(p, out)
 		}
 		return out, err
@@ -317,19 +339,21 @@ func (s *Server) logScrubEnd(p *store.Pool, r *store.ScrubRecord) {
 // the offset it reached.
 func (s *Server) startScrub(ctx context.Context, p *store.Pool, rec *store.ScrubRecord, resume, manual, repair bool, maxMBps uint32, now time.Time) error {
 	offset := uint64(0)
+	array := p.ArrayName
 	if resume && rec != nil {
 		manual, repair, maxMBps = rec.Manual, rec.Repair, rec.MaxMBps
 		if rec.OffsetBlocks < rec.TotalBlocks {
 			offset = rec.OffsetBlocks
 		}
+		array = scrubArray(p, rec)
 	}
-	if err := s.dp.StartScrub(ctx, p.ArrayName, repair, maxMBps, offset); err != nil {
+	if err := s.dp.StartScrub(ctx, array, repair, maxMBps, offset); err != nil {
 		return err
 	}
 	_, err := s.store.MutateScrubRecord(p.ID, func(r *store.ScrubRecord) error {
 		if !resume {
 			r.Manual, r.StartedAt, r.FinishedAt = manual, now, time.Time{}
-			r.Counts, r.OffsetBlocks, r.TotalBlocks = store.ScrubCounts{}, 0, 0
+			r.Counts, r.OffsetBlocks, r.TotalBlocks, r.Array = store.ScrubCounts{}, 0, 0, 0
 		}
 		r.State, r.Repair, r.MaxMBps, r.UpdatedAt = store.ScrubRunning, repair, maxMBps, now
 		r.SegmentStartBlocks, r.OffsetBlocks, r.Segment = offset, offset, store.ScrubCounts{}
@@ -337,7 +361,7 @@ func (s *Server) startScrub(ctx context.Context, p *store.Pool, rec *store.Scrub
 		return nil
 	})
 	if err == nil {
-		s.logger.Info("scrub started", "pool", p.Name, "resume", resume, "offset_blocks", offset, "repair", repair, "max_mb_per_sec", maxMBps, "manual", manual)
+		s.logger.Info("scrub started", "pool", p.Name, "array", array, "resume", resume, "offset_blocks", offset, "repair", repair, "max_mb_per_sec", maxMBps, "manual", manual)
 	}
 	return err
 }
@@ -345,13 +369,14 @@ func (s *Server) startScrub(ctx context.Context, p *store.Pool, rec *store.Scrub
 // requestScrubStop asks md to stop a pool's running scrub; the record moves to state (PAUSED
 // or STOPPED) once md reports it stopped.
 func (s *Server) requestScrubStop(ctx context.Context, p *store.Pool, state store.ScrubState, note string) error {
-	if _, err := s.store.MutateScrubRecord(p.ID, func(r *store.ScrubRecord) error {
+	rec, err := s.store.MutateScrubRecord(p.ID, func(r *store.ScrubRecord) error {
 		r.Stopping, r.Note = state, note
 		return nil
-	}); err != nil {
+	})
+	if err != nil {
 		return err
 	}
-	return s.dp.StopScrub(ctx, p.ArrayName)
+	return s.dp.StopScrub(ctx, scrubArray(p, rec))
 }
 
 // --- API ---
@@ -440,7 +465,7 @@ type scrubView struct {
 }
 
 func (s *Server) poolScrubView(p *store.Pool, rec *store.ScrubRecord, rb *dataplane.Array, cfg store.ScrubSettings) map[string]any {
-	out := map[string]any{"scrub": nil}
+	out := map[string]any{"scrub": nil, "arrays": len(store.PoolArrays(p))} // a run checks them in turn; percent is of the current one
 	if why := scrubEligible(p, rb); why != "" {
 		out["unavailable"] = "can't scrub the pool now: " + why
 	}
@@ -470,11 +495,11 @@ func (s *Server) handleGetPoolScrub(w http.ResponseWriter, r *http.Request) {
 	synced := false
 	if s.dp != nil {
 		if raids, err := s.raidsByName(r.Context()); err == nil {
-			rb = raids[p.ArrayName]
 			// Bring the record up to date with md, so progress is current.
 			s.scrubMu.Lock()
-			rec, err = s.syncScrub(r.Context(), p, rb, time.Now())
+			rec, err = s.syncScrub(r.Context(), p, raids, time.Now())
 			s.scrubMu.Unlock()
+			rb = raids[scrubArray(p, rec)]
 			if err != nil {
 				writeError(w, err)
 				return
@@ -532,7 +557,7 @@ func (s *Server) handleStartPoolScrub(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now()
-	rec, err := s.syncScrub(r.Context(), p, raids[p.ArrayName], now)
+	rec, err := s.syncScrub(r.Context(), p, raids, now)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -541,7 +566,7 @@ func (s *Server) handleStartPoolScrub(w http.ResponseWriter, r *http.Request) {
 		writeError(w, fmt.Errorf("%w: pool %s is already being scrubbed (%d%%)", store.ErrInUse, p.Name, scrubPercent(rec)))
 		return
 	}
-	if why := scrubEligible(p, raids[p.ArrayName]); why != "" {
+	if why := scrubEligible(p, raids[p.ArrayName]); why != "" { // a new run starts at the first array
 		writeError(w, fmt.Errorf("%w: can't scrub pool %s now: %s", store.ErrInUse, p.Name, why))
 		return
 	}
@@ -562,7 +587,7 @@ func (s *Server) handleStartPoolScrub(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rec, _ = s.store.GetScrubRecord(p.ID)
-	writeJSON(w, http.StatusAccepted, s.poolScrubView(p, rec, raids[p.ArrayName], st.Scrub.Effective()))
+	writeJSON(w, http.StatusAccepted, s.poolScrubView(p, rec, raids[scrubArray(p, rec)], st.Scrub.Effective()))
 }
 
 func scrubPercent(r *store.ScrubRecord) int {

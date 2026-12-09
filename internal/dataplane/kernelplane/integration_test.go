@@ -50,6 +50,7 @@ type env struct {
 	vg    string
 	poolU string
 	disks []string
+	more  []string // arrays added to the pool (L-7)
 }
 
 func newEnv(t *testing.T) *env {
@@ -128,6 +129,9 @@ func (e *env) destroy() {
 	}
 	_, _ = e.k.Run.Run(ctx, "lvm", "vgremove", "--config", `devices { use_devicesfile = 0 filter = [ "a|^/dev/md|", "r|.*|" ] }`, "-q", "-f", e.vg)
 	_ = e.p.DeleteArray(ctx, e.array)
+	for _, a := range e.more {
+		_ = e.p.DeleteArray(ctx, a)
+	}
 }
 
 func (e *env) volume(name string, size uint64) (string, *store.Volume) {
@@ -995,4 +999,117 @@ func TestPoolGrowsOntoLargerDisks(t *testing.T) {
 	fill(t, big, 0, size, 13)
 	verify(t, big, 0, size, 13)
 	t.Logf("thin pool %d -> %d bytes", before[0].TotalBytes, after[0].TotalBytes)
+}
+
+// L-7: disks added to a pool become a second array in its volume group; the thin pool grows
+// onto it and holds more than the first array could. With the second array's disks gone the
+// pool isn't loaded (rather than activated with holes), and it comes back with them.
+func TestPoolOfTwoArrays(t *testing.T) {
+	e := newEnv(t)
+	e.pool()
+	dev, _ := e.volume("vol-a", 32*mib)
+	fill(t, dev, 0, 32*mib, 21)
+	before, err := e.p.ThinPools(e.ctx, e.vg, "")
+	if err != nil || len(before) != 1 || !slices.Equal(before[0].Arrays, []string{e.array}) {
+		t.Fatalf("thin pool %+v %v", before, err)
+	}
+
+	second := e.array + "_1"
+	c, _ := e.disk(1 << 30)
+	d, _ := e.disk(1 << 30)
+	if err := e.p.CreateArray(e.ctx, second, store.RaidLevel1, 0, []string{c, d}); err != nil {
+		t.Fatal(err)
+	}
+	e.more = append(e.more, second)
+	if err := e.p.AddArrayToThinPool(e.ctx, e.poolU, second); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.p.AddArrayToThinPool(e.ctx, e.poolU, second); err != nil { // already in
+		t.Fatalf("again: %v", err)
+	}
+	// The API's rollback path: an array added but not yet used comes out again.
+	if err := e.p.RemoveArrayFromThinPool(e.ctx, e.poolU, second); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.p.AddArrayToThinPool(e.ctx, e.poolU, second); err != nil {
+		t.Fatal(err)
+	}
+	added, err := e.p.GrowThinPool(e.ctx, e.poolU)
+	if err != nil || added < 800*mib {
+		t.Fatalf("thin pool grew by %d: %v", added, err)
+	}
+	after, _ := e.p.ThinPools(e.ctx, e.vg, "")
+	if after[0].TotalBytes != before[0].TotalBytes+added || !slices.Equal(after[0].Arrays, []string{e.array, second}) {
+		t.Fatalf("thin pool after adding: %+v (added %d)", after[0], added)
+	}
+	size := int64(before[0].TotalBytes) + 128*mib // more than the first array holds
+	big, _ := e.volume("vol-big", uint64(size))
+	fill(t, big, 0, size, 22)
+	verify(t, dev, 0, 32*mib, 21)
+	if err := e.p.RemoveArrayFromThinPool(e.ctx, e.poolU, e.array); !errors.Is(err, dataplane.ErrUnsupported) {
+		t.Fatalf("removing the first array: %v", err)
+	}
+	if err := e.p.RemoveArrayFromThinPool(e.ctx, e.poolU, second); err == nil {
+		t.Fatal("an array holding data was taken out of the pool")
+	}
+
+	waitFor(t, "the initial resyncs", 180*time.Second, func() bool {
+		for _, a := range []string{e.array, second} {
+			if st, err := e.k.ArrayStatus(a); err != nil || st.SyncAction != "idle" {
+				return false
+			}
+		}
+		return true
+	})
+	reboot := func() {
+		t.Helper()
+		for _, v := range []string{"vol-a", "vol-big"} {
+			e.run("dmsetup", "remove", "--retry", kernel.WrapperName(v))
+		}
+		if err := e.k.DeactivatePool(e.ctx, e.vg); err != nil {
+			t.Fatal(err)
+		}
+		for _, a := range []string{e.array, second} {
+			if err := e.k.StopArray(e.ctx, a); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	all := []string{e.disks[0], e.disks[1], c, d}
+	reboot()
+	files := map[string]string{}
+	for _, h := range []string{c, d} {
+		files[h] = e.run("losetup", "--noheadings", "-O", "BACK-FILE", h)
+		e.run("losetup", "-d", h)
+	}
+	if err := e.p.Settle(e.ctx, all); err != nil {
+		t.Fatal(err)
+	}
+	if tp, err := e.p.ThinPools(e.ctx, e.vg, ""); err != nil || len(tp) != 0 {
+		t.Fatalf("thin pool listed without its second array: %+v %v", tp, err)
+	}
+	if _, err := os.Stat(e.k.WrapperPath("vol-a")); err == nil {
+		t.Fatal("a volume came up without the pool's second array")
+	}
+	for h, f := range files {
+		e.run("losetup", h, f)
+	}
+	if err := e.p.Settle(e.ctx, all); err != nil {
+		t.Fatal(err)
+	}
+	if tp, err := e.p.ThinPools(e.ctx, e.vg, ""); err != nil || len(tp) != 1 || len(tp[0].Arrays) != 2 {
+		t.Fatalf("thin pool with both arrays back: %+v %v", tp, err)
+	}
+	verify(t, dev, 0, 32*mib, 21)
+	verify(t, big, 0, size, 22)
+
+	// Deleting the pool frees both arrays.
+	if err := e.p.DeleteThinPool(e.ctx, e.poolU, ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range []string{e.array, second} {
+		if err := e.p.DeleteArray(e.ctx, a); err != nil {
+			t.Errorf("delete %s after the pool: %v", a, err)
+		}
+	}
 }

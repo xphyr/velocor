@@ -203,7 +203,7 @@ func (p *Plane) GrowArray(ctx context.Context, array string) error {
 	return p.k.GrowArray(ctx, array)
 }
 
-// GrowThinPool resizes the volume group's physical volume to its array and grows the thin pool
+// GrowThinPool resizes the volume group's physical volumes to their arrays and grows the thin pool
 // to the share of the larger group a new pool would get (CreatePool): metadata first, as data
 // needs it, then data. Idempotent: with no new room it changes nothing and returns 0.
 func (p *Plane) GrowThinPool(ctx context.Context, uuid string) (uint64, error) {
@@ -211,8 +211,10 @@ func (p *Plane) GrowThinPool(ctx context.Context, uuid string) (uint64, error) {
 	if err != nil {
 		return 0, err
 	}
-	if err := p.k.ResizePV(ctx, vg.PV); err != nil {
-		return 0, err
+	for _, pv := range vg.PVs {
+		if err := p.k.ResizePV(ctx, pv); err != nil {
+			return 0, err
+		}
 	}
 	if vg, err = p.vgByUUID(ctx, uuid); err != nil {
 		return 0, err

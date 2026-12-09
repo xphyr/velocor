@@ -141,12 +141,15 @@ func (s *Server) updatePoolSpace(poolID string) {
 	}
 	committed := store.CommittedBytes(volumes, snapshots)
 	_, _ = s.store.MutatePool(poolID, func(p *store.Pool) error {
+		freeChanged := false
 		if pool.TotalBytes != 0 {
+			freeChanged = p.TotalBytes != pool.TotalBytes || p.FreeBytes != pool.FreeBytes
 			p.TotalBytes, p.FreeBytes = pool.TotalBytes, pool.FreeBytes
+			p.AllocatedBytes = pool.TotalBytes - min(pool.FreeBytes, pool.TotalBytes)
 		}
 		avail := store.AvailableBytes(p, committed)
 		state := store.SpaceStateOf(p)
-		if p.CommittedBytes == committed && p.AvailableBytes == avail && p.SpaceState == state && p.TotalBytes == pool.TotalBytes {
+		if p.CommittedBytes == committed && p.AvailableBytes == avail && p.SpaceState == state && !freeChanged {
 			return store.ErrSkipWrite
 		}
 		p.CommittedBytes, p.AvailableBytes, p.SpaceState = committed, avail, state

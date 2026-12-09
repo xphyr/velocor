@@ -513,6 +513,26 @@ async function createPoolDialog() {
   });
 }
 
+// Disks added to a pool become another array of its RAID level (docs/review-history.md L-7).
+async function addDisksDialog(p) {
+  const free = (await list("/disks", "disks")).filter((d) => d.claimed && !d.pool_id && !d.is_boot_device);
+  const n = (p.members || []).filter((m) => !m.array).length;
+  openDialog({
+    title: `Add disks to ${p.name}`,
+    intro: `The disks become another ${p.raid_level} array${p.raid_level === "RAID1" ? ` (as many disks as you like, 2 or more; the first array has ${n})` : ""}, and the pool's space grows onto it. Volumes keep serving I/O; data already written stays where it is.`,
+    warning: el("div", { class: "panel-notice warn" }, "The pool then needs every one of its arrays: if all disks of one array are lost, the whole pool is. Mirrors survive a disk lost in each array. An array can't be removed again."),
+    submit: "Add disks",
+    fields: [
+      { name: "disks", kind: "checks", label: "Disks", options: free.map((d) => ({ value: d.id, label: `${d.name || d.id} (${d.type}, ${humanSize(d.size_bytes)})` })), empty: "No claimed disks are free. Claim some on the Disks screen first." },
+    ],
+    action: (v) => {
+      if (!v.disks || !v.disks.length) throw new Error("Choose the disks to add.");
+      return send("POST", `/pools/${encodeURIComponent(p.id)}/arrays`, { disk_ids: v.disks });
+    },
+    done: (r) => { notify(`Added ${humanSize((r && r.added_bytes) || 0)} to ${p.name}.`); rerender(); },
+  });
+}
+
 function deletePoolDialog(p) {
   confirmDialog({
     title: `Delete pool ${p.name}`,
@@ -741,7 +761,7 @@ function scrubFact(p, sv) {
   const tone = t.unrecoverable_blocks || t.write_errors ? "bad" : found.length ? "warn" : "ok";
   const running = sc && sc.state === "RUNNING";
   const state = !sc ? el("span", { class: "muted" }, "never scrubbed")
-    : [pill(running ? `running, ${(sc.percent || 0).toFixed(1)}%` : sc.state.toLowerCase(), running ? "quiet" : sc.state === "FAILED" ? "bad" : sc.state === "COMPLETED" ? tone : "warn"),
+    : [pill(running ? `running, ${sv.arrays > 1 ? `array ${(sc.array || 0) + 1} of ${sv.arrays}, ` : ""}${(sc.percent || 0).toFixed(1)}%` : sc.state.toLowerCase(), running ? "quiet" : sc.state === "FAILED" ? "bad" : sc.state === "COMPLETED" ? tone : "warn"),
       el("span", { class: "sub" }, [sc.manual ? "Started by hand" : "Scheduled", sc.repair ? "compare and repair" : "check only", `started ${humanTime(sc.started_at)}`].join(", ")),
       sc.note && el("span", { class: "sub" }, sc.note),
       el("span", { class: "sub" }, found.length ? found.join("; ") : "Nothing found so far."),
@@ -787,12 +807,14 @@ async function pool(id) {
     .map((m) => ({ ...m, disk: diskOf(m.disk_id) }));
   const rebuilding = slots.some((m) => m.state === "REBUILDING");
   const redundant = p.raid_level === "RAID1";
+  const arrays = [p.array_name, ...(p.more_arrays || [])];
   const detached = (p.detached_disk_ids || []).map((did) => ({ id: did, ...diskOf(did) }));
   return [
     el("p", { class: "crumb" }, el("a", { href: "#/pools" }, "Pools")),
     el("h1", {}, p.name),
     el("div", { class: "toolbar" },
       action(can.provision, { class: "primary", disabled: p.health_status === "UNAVAILABLE" || p.space_state === "CRITICAL" || p.space_state === "FULL", onclick: () => createVolumeDialog(p.id) }, "Create volume"),
+      action(can.admin, { id: "add-disks", disabled: p.health_status !== "ONLINE", onclick: () => addDisksDialog(p) }, "Add disks"),
       p.health_status === "UNAVAILABLE" && action(can.admin, { class: "danger", id: "start-degraded", onclick: () => startDegradedDialog(p) }, "Start degraded"),
       action(can.admin, { class: "danger-quiet", id: "delete-pool", disabled: volumes.length > 0, onclick: () => deletePoolDialog(p) }, "Delete"),
       volumes.length > 0 && can.admin && el("span", { class: "muted" }, "It can't be deleted while it has volumes.")),
@@ -816,7 +838,9 @@ async function pool(id) {
       p.last_move && fact("Disk moved", [`Slot ${p.last_move.slot}: ${p.last_move.old_disk_id} is now ${p.last_move.new_disk_id}`,
         el("span", { class: "sub" }, `Found ${humanTime(p.last_move.at)} in another port or PCIe slot${p.last_move.serial ? ` (serial ${p.last_move.serial})` : ""} and relinked. A disk that moves without being moved may have a cable or backplane problem.`)]),
       fact("Chunk size", humanSize(p.chunk_size_bytes)),
-      fact("Array", mono(p.array_name)),
+      fact(arrays.length > 1 ? "Arrays" : "Array", arrays.length > 1
+        ? [arrays.map((a, i) => el("span", { class: "sub mono" }, `${i}: ${a}`)), el("span", { class: "sub" }, "The pool's space spans them; each is needed.")]
+        : mono(p.array_name)),
       fact("Thin pool", [mono(p.thin_pool_name), el("span", { class: "sub mono" }, p.thin_pool_uuid)]),
       fact("Configuration copy", p.meta_error
         ? [pill("out of date", "warn"), el("span", { class: "sub" }, p.meta_error)]
@@ -828,6 +852,7 @@ async function pool(id) {
     el("h2", {}, "Disks"),
     table([
       { title: "Slot", num: true, cell: (m) => String(m.slot) },
+      arrays.length > 1 && { title: "Array", num: true, cell: (m) => String(m.array || 0) },
       { title: "Disk", cell: (m) => (m.disk_id ? [el("strong", {}, m.disk.name || m.disk_id), el("span", { class: "sub mono" }, m.disk_id)] : el("span", { class: "muted" }, "empty")) },
       { title: "State", cell: memberState },
       { title: "Model", cell: (m) => m.disk.model || "-" },
@@ -837,7 +862,7 @@ async function pool(id) {
           el("button", { class: m.state === "ACTIVE" && !m.needs_replacement ? "danger-quiet" : "primary", onclick: () => replaceDiskDialog(p, m) }, "Replace"),
         m.needs_replacement && el("button", { class: "danger-quiet", onclick: () => clearReplacementDialog(p, m) }, "Keep disk"),
       ].filter(Boolean) },
-    ], slots, { filter: false, empty: "No disks.", state: stateOf("pool-disks") }),
+    ].filter(Boolean), slots, { filter: false, empty: "No disks.", state: stateOf("pool-disks") }),
     detached.length > 0 && [
       el("h3", {}, "Disks that left the pool"),
       el("p", { class: "muted" }, "Failed, removed or replaced disks stay tied to the pool until you release them, so they can't be reused by accident."),
@@ -2106,6 +2131,43 @@ async function access() {
   ];
 }
 
+// --- Audit log ---
+
+const AUDIT_KIND = { ok: "ok", denied: "bad", failed: "warn" };
+const AUDIT_SHOWN = 500;
+
+function auditDetailsDialog(e) {
+  openDialog({
+    title: `${e.action} by ${e.actor}`,
+    intro: `${new Date(e.time).toLocaleString()} from ${e.remote}: ${e.result} (HTTP ${e.status})`,
+    warning: el("div", {},
+      el("dl", { class: "facts" }, fact("Path", mono(e.path)), fact("Role", e.role), fact("Resource", e.resource && mono(e.resource))),
+      e.error && el("div", { class: "panel-notice bad" }, e.error),
+      e.request && [el("h3", {}, "Request"), el("p", { class: "hint muted" }, "Passwords, tokens, keys and URLs are replaced."),
+        el("pre", { class: "job-output" }, JSON.stringify(e.request, null, 2))]),
+  });
+}
+
+async function auditScreen() {
+  if (!can.admin) return [el("h1", {}, "Audit log"), el("p", { class: "muted" }, "Only admins see the audit log.")];
+  const r = await api(`/audit?limit=${AUDIT_SHOWN}`);
+  const entries = r.entries || [];
+  return [
+    el("h1", {}, "Audit log"),
+    el("p", { class: "muted" }, `Every change made through the API or this UI, every sign-in and every database download, newest first. ` +
+      `Entries are kept for ${r.keep_days} days (at most ${r.max_entries}), and a database restore doesn't remove them.` +
+      (r.more ? ` This shows the newest ${AUDIT_SHOWN}; veloctl audit --all lists the rest.` : "")),
+    table([
+      { title: "When", cell: (e) => humanTime(e.time), text: (e) => e.time },
+      { title: "Who", cell: (e) => [el("strong", {}, e.actor), el("span", { class: "sub" }, e.remote)], text: (e) => e.actor + " " + e.remote },
+      { title: "Action", cell: (e) => [mono(e.action), e.path !== e.action.replace(/^\S+ /, "") && el("span", { class: "sub mono" }, e.path)], text: (e) => e.action + " " + e.path },
+      { title: "Result", cell: (e) => [pill(e.result, AUDIT_KIND[e.result]), el("span", { class: "sub" }, e.error || `HTTP ${e.status}`)], text: (e) => e.result + " " + (e.error || "") },
+      { title: "Resource", cell: (e) => (e.resource ? mono(e.resource) : el("span", { class: "muted" }, "-")), text: (e) => e.resource || "" },
+      { title: "", cell: (e) => el("div", { class: "row-actions" }, el("button", { onclick: () => auditDetailsDialog(e) }, "Details")) },
+    ], entries, { empty: "Nothing recorded yet.", state: stateOf("audit") }),
+  ];
+}
+
 // --- Overview ---
 
 // resourceLink turns the reconciler's "kind:id" into a link to that thing's screen.
@@ -2482,7 +2544,7 @@ function ruleDialog(r, all) {
 }
 
 const NAV = [["Overview", ""], ["Disks", "disks"], ["Pools", "pools"], ["Volumes", "volumes"], ["Snapshots", "snapshots"],
-  ["Exports", "exports"], ["Hosts", "hosts"], ["Portals", "portals"], ["Network", "network"], ["Alerts", "alerts"], ["System", "system"], ["Access", "access"]];
+  ["Exports", "exports"], ["Hosts", "hosts"], ["Portals", "portals"], ["Network", "network"], ["Alerts", "alerts"], ["System", "system"], ["Access", "access"], ["Audit", "audit"]];
 
 function route() {
   const [screen, ...rest] = location.hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent);
@@ -2502,6 +2564,7 @@ function route() {
     case "alerts": return { nav: "alerts", draw: alertsScreen };
     case "system": return { nav: "system", draw: system };
     case "access": return { nav: "access", draw: access };
+    case "audit": return { nav: "audit", draw: auditScreen };
     default: return { nav: null, draw: async () => [el("h1", {}, "Nothing here"), el("p", {}, el("a", { href: "#/" }, "Back to the overview"))] };
   }
 }
@@ -2518,7 +2581,7 @@ let generation = 0;
 let lastPassword = "";
 
 function drawNav(current) {
-  nav.replaceChildren(...NAV.filter(([, t]) => t !== "access" || can.admin)
+  nav.replaceChildren(...NAV.filter(([, t]) => (t !== "access" && t !== "audit") || can.admin)
     .map(([label, target]) => el("a", { href: "#/" + target, "aria-current": target === current ? "page" : undefined }, label)));
 }
 

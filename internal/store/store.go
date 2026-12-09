@@ -74,6 +74,9 @@ type Store interface {
 	// RelinkPoolMember moves a member to the record of the same disk under a new ID, and
 	// records the move (Pool.LastMove) at the given time.
 	RelinkPoolMember(poolID, oldDiskID, newDiskID string, at time.Time) (*Pool, error)
+	// AddPoolArray / RemovePoolArray record (undo) another array of a pool (L-7).
+	AddPoolArray(poolID, array string, diskIDs []string) (*Pool, error)
+	RemovePoolArray(poolID, array string) (*Pool, error)
 	GetSettings() (*Settings, error)
 	SaveSettings(st *Settings) error
 	// GetScrubRecord returns a pool's scrub record (ErrNotFound if it was never scrubbed).
