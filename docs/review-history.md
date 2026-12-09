@@ -397,6 +397,11 @@ How things are tested: [testing.md](testing.md).
   deltas** (no registry or client support). Nothing changes for signing (the OS image is signed
   as a whole by CI) and no fallback is needed: a pull fetches every layer it lacks, all of them
   if need be.
+  Lab (disk-test VM, upgrades through the API): dev-12c4309 to dev-b476a00 (a newer Fedora base
+  and the new layout) downloaded 44 layers, 515.5 MB; dev-b476a00 to dev-058b0b5 (same base, a
+  new velod) 32 layers, 37.8 MB, staged in 25 s. Both booted; the preload service loaded velod
+  from its layout and removed the old one, and Prometheus and Alertmanager, removed from
+  podman's storage, came back from theirs under the digests the quadlets pin.
 
 ## Build, packaging and CI (B)
 

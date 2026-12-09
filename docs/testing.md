@@ -32,7 +32,8 @@ under KVM (no root needed; CI runs this and publishes no images unless it passes
 
 - **Appliance image:** boots with BIOS and UEFI (Secure Boot off); first boot without network;
   only `velocor-admin` key logins; `bootc switch` / rollback keep the database; upgrades through
-  the API with pre-upgrade backups.
+  the API with pre-upgrade backups; what an upgrade downloads (only the changed layers: 38 MB
+  between two builds on the same Fedora base).
 - **Disks (QEMU lab VM):** AHCI SATA, virtio-SCSI and NVMe members; hot-unplug
   under writes, replace, rebuild, reboots, start-degraded, pool import, write-cache control;
   disks moved to another controller or PCIe slot (relinked), also with another drive in the
