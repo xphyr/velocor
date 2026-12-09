@@ -163,6 +163,11 @@ func TestCheckClaimableRefusesExistingData(t *testing.T) {
 	if err := m.CheckClaimable(&store.Disk{ID: "g", DevicePath: filepath.Join(h.dev, "sdg")}, true); !errors.Is(err, store.ErrInUse) {
 		t.Fatalf("disk with holders must be refused even with force, got %v", err)
 	}
+	// A disk recorded at an earlier boot whose by-id link is gone: not attached, even with force.
+	gone := &store.Disk{ID: "ssd-FLT2", DevicePath: filepath.Join(h.dev, "disk", "by-id", "scsi-0QEMU_QEMU_HARDDISK_FLT2")}
+	if err := m.CheckClaimable(gone, true); !errors.Is(err, store.ErrInvalidArgument) || !strings.Contains(err.Error(), "isn't attached") {
+		t.Fatalf("absent disk: %v", err)
+	}
 }
 
 func TestStableSSDIdentity(t *testing.T) {

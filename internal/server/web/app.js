@@ -494,7 +494,13 @@ async function disks() {
 const RAID_LEVELS = [
   { value: "RAID0", label: "RAID 0: striped, no redundancy" },
   { value: "RAID1", label: "RAID 1: mirrored (2 or more disks)" },
+  { value: "RAID10", label: "RAID 10: striped mirrors (4 or more disks)" },
+  { value: "RAID5", label: "RAID 5: single parity, survives one lost disk (3 or more)" },
+  { value: "RAID6", label: "RAID 6: double parity, survives two lost disks (4 or more)" },
 ];
+
+// Levels that keep data a lost disk can be rebuilt from.
+const REDUNDANT = ["RAID1", "RAID10", "RAID5", "RAID6"];
 
 async function createPoolDialog() {
   const free = (await list("/disks", "disks")).filter((d) => d.claimed && !d.pool_id && !d.is_boot_device);
@@ -519,8 +525,8 @@ async function addDisksDialog(p) {
   const n = (p.members || []).filter((m) => !m.array).length;
   openDialog({
     title: `Add disks to ${p.name}`,
-    intro: `The disks become another ${p.raid_level} array${p.raid_level === "RAID1" ? ` (as many disks as you like, 2 or more; the first array has ${n})` : ""}, and the pool's space grows onto it. Volumes keep serving I/O; data already written stays where it is.`,
-    warning: el("div", { class: "panel-notice warn" }, "The pool then needs every one of its arrays: if all disks of one array are lost, the whole pool is. Mirrors survive a disk lost in each array. An array can't be removed again."),
+    intro: `The disks become another ${p.raid_level} array (as many disks as you like${{ RAID1: ", 2 or more", RAID10: ", 4 or more", RAID5: ", 3 or more", RAID6: ", 4 or more" }[p.raid_level] || ""}; the first array has ${n}), and the pool's space grows onto it. Volumes keep serving I/O; data already written stays where it is.`,
+    warning: el("div", { class: "panel-notice warn" }, "The pool then needs every one of its arrays: if one array fails, the whole pool does. Each array survives what its level does (a disk each for mirrors and RAID5, two for RAID6), on its own. An array can't be removed again."),
     submit: "Add disks",
     fields: [
       { name: "disks", kind: "checks", label: "Disks", options: free.map((d) => ({ value: d.id, label: `${d.name || d.id} (${d.type}, ${humanSize(d.size_bytes)})` })), empty: "No claimed disks are free. Claim some on the Disks screen first." },
@@ -594,12 +600,14 @@ async function importPoolDialog() {
     fields: [
       { name: "pool", kind: "radio", label: "Pool", value: first && first.pool_id, options: found.map((c) => ({ value: c.pool_id, label: label(c), disabled: !c.importable })) },
       { name: "name", label: "New name (only if its name is taken here)", placeholder: "keep its name" },
-      { name: "degraded", kind: "tick", text: "Start it without its missing disks (RAID1 only; replace them afterwards)",
+      { name: "degraded", kind: "tick", text: "Start it without its missing disks (replace them afterwards)",
         when: (v) => { const c = found.find((x) => x.pool_id === v.pool); return c && !c.complete; } },
+      { name: "force", kind: "tick", text: FORCE_TEXT,
+        when: (v) => { const c = found.find((x) => x.pool_id === v.pool); return v.degraded && c && c.raid_level === "RAID6"; } },
     ],
     action: (v) => {
       if (!v.pool) throw new Error("Choose a pool.");
-      return send("POST", "/pool-imports", { pool_id: v.pool, name: v.name || undefined, allow_degraded: !!v.degraded });
+      return send("POST", "/pool-imports", { pool_id: v.pool, name: v.name || undefined, allow_degraded: !!v.degraded, force: !!(v.degraded && v.force) });
     },
     done: importResult,
   });
@@ -696,12 +704,16 @@ async function replaceDiskDialog(p, m) {
 function growPoolDialog(p) {
   openDialog({
     title: `Grow ${p.name}`,
-    intro: `The RAID grows by ${humanSize(p.growable_bytes)} on each disk, then the pool's space with it. Volumes keep serving I/O; md copies the new part of the mirror in the background.`,
+    intro: `The RAID grows by ${humanSize(p.growable_bytes)}, then the pool's space with it. Volumes keep serving I/O; md brings the new part of each disk into agreement (copies or parity) in the background.`,
     submit: "Grow",
     action: () => send("POST", `/pools/${encodeURIComponent(p.id)}/grow`),
     done: (r) => { notify(`Grew ${p.name} by ${humanSize((r && r.added_bytes) || 0)} of space.`); rerender(); },
   });
 }
+
+// A RAID6 that lost power while writing and is missing a disk: md can't know the parity of the
+// stripes written then matches their data (RAID5 keeps a log of it; docs/review-history.md L-3).
+const FORCE_TEXT = "Also if it wasn't shut down cleanly (RAID6 only: stripes being written when the power went may come back wrong for the missing disk; check the volumes' file systems after)";
 
 function startDegradedDialog(p) {
   confirmDialog({
@@ -710,7 +722,8 @@ function startDegradedDialog(p) {
     warning: el("div", { class: "panel-notice warn" }, "The missing disk is dropped from the RAID: if it comes back, Velocor leaves it out until you release it or reuse it as a replacement (which rebuilds it). Use this when the disk is dead; if it's only disconnected, reconnect it instead. Afterwards, replace it to restore redundancy."),
     submit: "Start degraded",
     confirmText: p.name,
-    action: () => send("POST", "/pools/" + encodeURIComponent(p.id) + "/start-degraded", { confirm: p.name }),
+    fields: p.raid_level === "RAID6" ? [{ name: "force", kind: "tick", text: FORCE_TEXT }] : [],
+    action: (v) => send("POST", "/pools/" + encodeURIComponent(p.id) + "/start-degraded", { confirm: p.name, force: !!(v && v.force) }),
     done: () => { notify(`Started ${p.name} degraded.`); rerender(); },
   });
 }
@@ -806,7 +819,7 @@ async function pool(id) {
   const slots = (p.members && p.members.length ? p.members : (p.disk_ids || []).map((did, i) => ({ slot: i, disk_id: did, state: "ACTIVE" })))
     .map((m) => ({ ...m, disk: diskOf(m.disk_id) }));
   const rebuilding = slots.some((m) => m.state === "REBUILDING");
-  const redundant = p.raid_level === "RAID1";
+  const redundant = REDUNDANT.includes(p.raid_level);
   const arrays = [p.array_name, ...(p.more_arrays || [])];
   const detached = (p.detached_disk_ids || []).map((did) => ({ id: did, ...diskOf(did) }));
   return [
@@ -824,7 +837,7 @@ async function pool(id) {
         "Bad blocks are recorded on every copy of this much of the pool: reading it fails until it is written again. Restore the affected volumes from backups."),
         lostList(p, [...volumes, ...deletedVols])]),
       fact("Space", [spacePill(p), poolBar(p), SPACE_HINT[p.space_state] && el("span", { class: "sub" }, SPACE_HINT[p.space_state])]),
-      p.growable_bytes > 0 && fact("Room to grow", [`${humanSize(p.growable_bytes)} more on every disk`, el("span", { class: "sub" },
+      p.growable_bytes > 0 && fact("Room to grow", [`${humanSize(p.growable_bytes)} more`, el("span", { class: "sub" },
         "Each disk was replaced by a larger one; the RAID still uses the old size."),
         can.admin && el("button", { id: "grow-pool", onclick: () => growPoolDialog(p) }, "Grow")]),
       fact("Committed", [`${humanSize(p.committed_bytes || 0)} promised`, el("span", { class: "sub" },
@@ -832,7 +845,9 @@ async function pool(id) {
       fact("Space policy", [
         `Overcommit up to ${policyOf(p).max_overcommit}×, ${policyOf(p).reserve_percent}% reserved; warning at ${policyOf(p).warning_percent}%, critical at ${policyOf(p).critical_percent}%`,
         can.admin && el("button", { id: "edit-space-policy", onclick: () => spacePolicyDialog(p) }, "Change")]),
-      fact("RAID", `${p.raid_level}${p.raid_level !== "RAID1" ? `, ${p.strip_size_kb} KiB strips` : ""}`),
+      fact("RAID", [`${p.raid_level}${p.raid_level !== "RAID1" ? `, ${p.strip_size_kb} KiB strips` : ""}`,
+        p.raid_level === "RAID5" && el("span", { class: "sub" }, "A partial parity log keeps parity right across a power loss, even with a disk missing."),
+        p.raid_level === "RAID6" && el("span", { class: "sub" }, "Survives two lost disks. Missing a disk after a power loss, it starts only when you say so.")]),
       DURABILITY[p.durability] && fact("Durability", [durabilityPill(p), el("span", { class: "sub" }, DURABILITY[p.durability][2])]),
       scrubFact(p, scrubView),
       p.last_move && fact("Disk moved", [`Slot ${p.last_move.slot}: ${p.last_move.old_disk_id} is now ${p.last_move.new_disk_id}`,

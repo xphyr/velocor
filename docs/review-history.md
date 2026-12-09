@@ -337,6 +337,44 @@ How things are tested: [testing.md](testing.md).
   pool): the API's space refresh wrote the free space but not the allocated, and the reconciler
   then saw nothing to change. Both now keep the three consistent (`TestAllocatedFollowsPurge`).
 
+## Parity RAID (L-3)
+
+- **L-3. RAID5 and RAID6 pools.** RAID5 (3+ disks) is created with md's partial parity log
+  (`--consistency-policy=ppl`), RAID6 (4+) with the write-intent bitmap; md has no PPL for RAID6
+  and the two exclude each other. The write hole (a power loss while a disk is missing leaves a
+  stripe's parity out of step with its data, and md computes wrong data for the missing disk
+  from it) is closed for RAID5: md replays the log and starts the array. md refuses to start a
+  RAID6 that is dirty and degraded; the pool waits UNAVAILABLE, and `start-degraded` (and an
+  import with `allow_degraded`) takes `force`, refused with an explanation without it
+  (`dataplane.ErrDirtyDegraded`). Decided with the user: PPL on RAID5, bitmap on RAID6, a journal
+  device maybe later. Also: replace refuses a working disk when the array would lose more than
+  its parity; a parity array past that is FAULTED (md keeps it assembled, sometimes still
+  "active"); bad blocks are mapped to lost data through the left-symmetric layout (a stripe
+  loses its data chunks where more members than its parity are bad or out of sync); scrub
+  progress counts member sectors as for RAID1; RAID5/6 grow onto larger disks; RAID50/60 come
+  from added arrays (L-7); the UI offers RAID10/5/6 and shows Replace on every redundant level
+  (RAID10 pools had none). Tests: `TestRaid5Pool`, `TestParityStartAfterPowerLoss`,
+  `TestRaid6GrowAndAddArray`, the parity cases of `TestUnreadableRanges` and `TestGrowable`, and
+  the root test `TestParityArrays` (a disk lost and rebuilt, every disk replaced by a larger one
+  and the array grown, a power loss with a disk missing taken from the members' files while the
+  array was dirty, and for RAID5 reads failing exactly where a bad block meets the missing
+  disk). That test found md deadlocking when the parity log is turned back on while md syncs
+  the room a grow added (kernel 7.2: the sync waits forever for stripes; 747 active of a
+  256-stripe cache): the log now stays off until the array is idle with nothing left to sync,
+  and Settle turns it back on (also for a RAID5 that came without it).
+  Lab (disk-test VM, dev-12c4309): a power cut (QEMU killed) under 16 threads of 4 KiB
+  `O_DSYNC` random writes, then a boot with one disk left out. RAID6 of four: UNAVAILABLE,
+  start-degraded refused without force and started with it; RAID5 of three: started degraded
+  without force (md: "starting dirty degraded array with PPL"). Every block of both 6 GiB volumes
+  verified against the last acknowledged write (35,484 and 22,240 blocks written): nothing stale
+  or corrupt. The returning disk was rebuilt (70 s, 8 GiB) and a scrub found no mismatch. The
+  parity log's cost, same RAID5, same volume: 1 MiB direct writes 413 MB/s without it against
+  23–58 MB/s with it, 4 KiB sync random writes 1,441/s against about 950/s; md flushes the
+  members around each log write, which these qcow2-backed disks make expensive (see
+  performance.md). The run also found claiming a disk recorded at an earlier boot but not
+  attached now failing with a nonsense path (and passing with force): now refused as not
+  attached.
+
 ## Build, packaging and CI (B)
 
 - **B1/B2.** The OS image embeds the velod and SPDK images built in the same run, referenced by

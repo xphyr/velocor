@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -19,7 +20,24 @@ import (
 const maxRebuildMBps = 100_000
 
 func redundant(level store.RaidLevel) bool {
-	return strings.EqualFold(string(level), string(store.RaidLevel1)) || strings.EqualFold(string(level), string(store.RaidLevel10))
+	for _, l := range []store.RaidLevel{store.RaidLevel1, store.RaidLevel10, store.RaidLevel5, store.RaidLevel6} {
+		if strings.EqualFold(string(level), string(l)) {
+			return true
+		}
+	}
+	return false
+}
+
+// parityOf is how many members a stripe of a parity level can do without: 1 for RAID5, 2 for
+// RAID6, 0 for the others.
+func parityOf(level store.RaidLevel) uint32 {
+	switch strings.ToUpper(string(level)) {
+	case string(store.RaidLevel5):
+		return 1
+	case string(store.RaidLevel6):
+		return 2
+	}
+	return 0
 }
 
 // poolRaids returns the data plane's view of each of the pool's arrays (PoolArrays order) and
@@ -146,6 +164,12 @@ func (s *Server) handleReplacePoolDisk(w http.ResponseWriter, r *http.Request) {
 			}
 			if rb.Operational < 2 {
 				writeError(w, fmt.Errorf("%w: disk %s is the pool's only working member", store.ErrInvalidArgument, req.OldDiskID))
+				return
+			}
+			// A parity array runs without as many members as it has parity, and no more.
+			if p := parityOf(pool.RaidLevel); p > 0 && rb.Slots-rb.Operational >= p {
+				writeError(w, fmt.Errorf("%w: RAID %s already runs without %d of its disks; a %s can't lose another: replace the missing one first",
+					store.ErrInvalidArgument, rb.Name, rb.Slots-rb.Operational, pool.RaidLevel))
 				return
 			}
 			removeHandle = b.Name
@@ -301,12 +325,16 @@ func (s *Server) undoReplace(poolID string, prev store.PoolMember, newDiskID str
 
 // handleStartPoolDegraded starts a pool whose RAID waits for a missing disk, without it:
 //
-//	POST /api/v1/pools/{id}/start-degraded {confirm: "<pool name>"}
+//	POST /api/v1/pools/{id}/start-degraded {confirm: "<pool name>", force?}
 //
-// Never automatic: a disk that is only slow to appear would be dropped from the array.
+// Never automatic: a disk that is only slow to appear would be dropped from the array. A RAID6
+// that also stopped uncleanly (a power loss) is refused unless force (L-3): the stripes being
+// written then may have parity that doesn't match their data, and what md computes from it for
+// the missing disk would be wrong there. A RAID5 keeps a log of that parity and needs no force.
 func (s *Server) handleStartPoolDegraded(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Confirm string `json:"confirm"`
+		Force   bool   `json:"force"`
 	}
 	if err := decodeOptionalJSON(r, &req); err != nil {
 		writeError(w, err)
@@ -348,11 +376,11 @@ func (s *Server) handleStartPoolDegraded(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	for _, name := range waiting {
-		if err := s.dp.StartDegraded(ctx, name); err != nil {
-			writeError(w, fmt.Errorf("start RAID %s degraded: %w", name, err))
+		if err := s.dp.StartDegraded(ctx, name, req.Force); err != nil {
+			writeError(w, fmt.Errorf("start RAID %s degraded: %w", name, dirtyDegraded(err)))
 			return
 		}
-		s.logger.Warn("pool started degraded by operator", "pool", pool.ID, "raid", name)
+		s.logger.Warn("pool started degraded by operator", "pool", pool.ID, "raid", name, "force", req.Force)
 	}
 	s.reconcileNow(ctx)
 	if p, err := s.store.GetPool(pool.ID); err == nil {
@@ -361,8 +389,8 @@ func (s *Server) handleStartPoolDegraded(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, map[string]any{"pool": pool})
 }
 
-// handleGrowPool grows a RAID1 pool into the room its disks gained once each was replaced by a
-// larger one (TODO.md L-7): the array to its members' size, then the volume group and the thin
+// handleGrowPool grows a RAID1, RAID5 or RAID6 pool into the room its disks gained once each was
+// replaced by a larger one (TODO.md L-7): the array to its members' size, then the volume group and the thin
 // pool. A retry after a failure in between finishes the thin pool:
 //
 //	POST /api/v1/pools/{id}/grow
@@ -377,8 +405,10 @@ func (s *Server) handleGrowPool(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	if pool.RaidLevel != store.RaidLevel1 {
-		writeError(w, fmt.Errorf("%w: only RAID1 pools can grow so far (pool %s is %s)", store.ErrInvalidArgument, pool.ID, pool.RaidLevel))
+	switch pool.RaidLevel {
+	case store.RaidLevel1, store.RaidLevel5, store.RaidLevel6:
+	default:
+		writeError(w, fmt.Errorf("%w: only RAID1, RAID5 and RAID6 pools can grow onto larger disks (pool %s is %s); add disks instead", store.ErrInvalidArgument, pool.ID, pool.RaidLevel))
 		return
 	}
 	if pool.ThinPoolUUID == "" {
@@ -559,4 +589,15 @@ func (s *Server) handlePutRebuildSettings(w http.ResponseWriter, r *http.Request
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"max_mb_per_sec": st.RebuildMaxMBps})
+}
+
+// dirtyDegraded explains the data plane's refusal to start a parity array that is missing disks
+// and stopped uncleanly, as a conflict the operator resolves with force.
+func dirtyDegraded(err error) error {
+	if !errors.Is(err, dataplane.ErrDirtyDegraded) {
+		return err
+	}
+	return fmt.Errorf("%w: it was not shut down cleanly and is missing disks, so the parity of the stripes being written "+
+		"then may not match their data, and what md computes from it for the missing disk may be wrong there. Reconnect the "+
+		"missing disk if you can; otherwise pass force=true (and check the volumes' file systems after): %v", store.ErrInvalidArgument, err)
 }

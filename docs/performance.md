@@ -29,6 +29,24 @@ While the jobs ran, a sampler on the appliance recorded every 10 s: CPU time, pe
 utilisation (`/proc/diskstats`), SAN NIC bytes, and each SPDK thread's busy/idle ticks
 (`thread_get_stats`).
 
+## 2026-12-08: RAID5's partial parity log
+
+**Setup.** The disk-test VM (QEMU on a Ryzen 7 5700U, qcow2-backed virtio-blk and NVMe disks,
+`cache=none`), a RAID5 of three 8–12 GiB disks, 64 KiB chunks, a 6 GiB thin volume written through
+once. md's `consistency_policy` switched between `resync`
+(no protection against the write hole) and `ppl`; only runs where the policy held throughout
+count (velod turns the log back on within a reconcile pass).
+
+| policy | 1 MiB `oflag=direct` writes | 4 KiB `O_DSYNC` random writes, 16 threads |
+|---|---|---|
+| resync | 413 MB/s | 1,441/s |
+| ppl | 23–58 MB/s | ~950/s |
+
+md writes the partial parity before the data and flushes the members around it; on these disks
+a flush is an `fsync` of a qcow2 file on the host, so the lab exaggerates it. Drives with power
+loss protection (no volatile cache, flushes cheap) should lose much less; measure on real
+hardware before quoting it. RAID6 keeps the bitmap and pays no such cost.
+
 ## 2026-11-24: the kernel data plane on the test appliance, and where its CPU goes
 
 **Setup.** The test appliance (4 vCPU Ryzen V1780B VM, virtio-scsi disks on the hypervisor's

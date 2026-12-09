@@ -43,9 +43,6 @@ doesn't block the rest.
 
 ## Later
 
-- [ ] **L-3. Parity RAID (RAID5/6).** md has both; needs a decision on the write hole (journal or
-  PPL), then power-loss and rebuild tests. Pools are already lists of arrays (L-7), so a pool of
-  RAID6 arrays (RAID60) takes no new model.
 - [ ] **L-7 (later). Reshaping an array or taking one out of a pool.** Adding disks adds an array;
   md can't turn a RAID1 into a RAID10 in place, and an array holding data can't leave its pool
   (`pvmove` first). Only if asked for.
@@ -74,6 +71,10 @@ covers the software paths (see [docs/testing.md](docs/testing.md)).
   write-cache policy on and off.
 - [ ] **P2-2 (rest). A drive that really fails.** Needs a drive with bad sectors. Scrub and
   rebuild against real read errors (the emulated test is done: docs/testing.md).
+- [ ] **L-3 (rest). RAID5's parity log on real drives.** On the lab VM it cut 1 MiB writes from
+  413 to 23–58 MB/s (docs/performance.md): measure on drives with and without power-loss
+  protection; if the cost stays, offer RAID5 without the log (bitmap, a dirty degraded start
+  needs force as for RAID6) or a journal device.
 - [ ] **C5/C6 (rest). NVMe native multipath on hardware.** The boot-disk guard and CSI device
   resolution with multipathed NVMe devices.
 

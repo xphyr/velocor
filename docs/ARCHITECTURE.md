@@ -85,11 +85,18 @@ power cut.
     Kubernetes until the API is back;
   - nothing is lost or left half done (see the invariants below).
 
-- **After a crash or a power cut**, md resyncs the regions of each RAID1/RAID10 that were
+- **After a crash or a power cut**, md resyncs the regions of each RAID1/RAID10/RAID6 that were
   being written (its write-intent bitmap keeps them: about a second on the lab VM after a hard
-  reset under writes). The pool
+  reset under writes). A RAID5 instead keeps a partial parity log, which md replays at the
+  next start. The pool
   stays ONLINE and serves I/O meanwhile; its status message says it is resyncing, and scrubs
   wait for it.
+- **A power cut while a parity array is missing a disk** is the RAID write hole: a stripe that
+  was being written may have parity that doesn't match its data, and what md computes from it
+  for the missing disk would be wrong. RAID5's partial parity log closes it, so such a RAID5
+  starts degraded like a mirror. md refuses to start such a RAID6 (it has no log); the pool
+  waits, UNAVAILABLE, until the disk is back or an operator starts it with `force`
+  (docs/review-history.md L-3).
 
 **Plan reboots** like any single-controller array: move or stop the workloads first, or accept
 the stall.

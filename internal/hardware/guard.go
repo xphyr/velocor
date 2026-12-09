@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -266,6 +267,10 @@ func (m *Manager) CheckClaimable(d *store.Disk, force bool) error {
 	if kname == "" {
 		// e.g. an NVMe controller still bound to vfio-pci: no kernel view to inspect.
 		return nil
+	}
+	if _, err := os.Stat(filepath.Join(m.cfg.DevRoot, kname)); errors.Is(err, os.ErrNotExist) {
+		// A disk recorded at an earlier boot that isn't attached now (its by-id link is gone).
+		return fmt.Errorf("%w: disk %s isn't attached (%s is missing)", store.ErrInvalidArgument, d.ID, d.DevicePath)
 	}
 	if h := m.holders(kname); len(h) > 0 {
 		return fmt.Errorf("%w: disk %s is in use by %s", store.ErrInUse, d.ID, strings.Join(h, ", "))
