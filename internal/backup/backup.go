@@ -231,6 +231,10 @@ func ApplyPendingRestore(dbPath string, logger *slog.Logger) error {
 		_ = os.Rename(pending, bad)
 		return fmt.Errorf("staged restore %s is not usable (kept as %s): %w", pending, bad, err)
 	}
+	// What the backup's velod had begun belongs to its time, not to the data plane now.
+	if err := store.DropIntents(pending); err != nil {
+		return fmt.Errorf("staged restore %s: drop its unfinished changes: %w", pending, err)
+	}
 	if err := os.Rename(pending, dbPath); err != nil {
 		return err
 	}

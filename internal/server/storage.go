@@ -288,6 +288,12 @@ func (s *Server) handleCreatePool(w http.ResponseWriter, r *http.Request) {
 		HealthStatus:  store.HealthStatusReconciling,
 		StatusMessage: "creating",
 	}
+	done, err := s.intend(store.Intent{Kind: store.IntentCreatePool, PoolID: id, ThinPool: pool.ThinPoolName, Arrays: []string{pool.ArrayName}})
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	defer done()
 	// The store transaction validates and reserves the member disks atomically.
 	if err := s.store.CreatePool(pool); err != nil {
 		writeError(w, err)
@@ -357,11 +363,17 @@ func (s *Server) handleDeletePool(w http.ResponseWriter, r *http.Request) {
 	if lvsUUID == "" {
 		lvsName = pool.ThinPoolName
 	}
+	arrays := store.PoolArrays(pool)
+	done, err := s.intend(store.Intent{Kind: store.IntentDeletePool, PoolID: id, ThinPool: pool.ThinPoolName, ThinPoolID: lvsUUID, Arrays: arrays})
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	defer done()
 	if err := s.dp.DeleteThinPool(r.Context(), lvsUUID, lvsName); err != nil && !dataplane.IsNotFound(err) {
 		writeError(w, fmt.Errorf("delete the thin pool: %w", err))
 		return
 	}
-	arrays := store.PoolArrays(pool)
 	for i := len(arrays) - 1; i >= 0; i-- { // the added ones first (L-7)
 		if err := s.dp.DeleteArray(r.Context(), arrays[i]); err != nil && !dataplane.IsNotFound(err) {
 			writeError(w, fmt.Errorf("delete array %s: %w", arrays[i], err))
@@ -479,6 +491,12 @@ func (s *Server) handleCreateVolume(w http.ResponseWriter, r *http.Request) {
 	}
 	defer release()
 	alias := pool.ThinPoolName + "/" + id
+	done, err := s.intend(store.Intent{Kind: store.IntentCreateVolumes, PoolID: pool.ID, Names: []string{alias}})
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	defer done()
 	uuid, err := s.dp.CreateVolume(r.Context(), pool.ThinPoolName, id, req.SizeBytes, true)
 	if err != nil {
 		writeError(w, fmt.Errorf("create the volume: %w", err))
@@ -627,17 +645,23 @@ func (s *Server) handleCreateSnapshot(w http.ResponseWriter, r *http.Request) {
 //
 // The snapshot takes over the clusters the volume holds, which then count as committed space:
 // the space is reserved first, and release must be called once the snapshot is in the store
-// (or was rolled back).
+// (or was rolled back); until then the snapshot is recorded as an intent (T-1).
 func (s *Server) takeSnapshot(ctx context.Context, vol *store.Volume, pool *store.Pool, name string) (*store.Snapshot, func(), error) {
 	held, err := s.volumeHeldBytes(ctx, vol.UUID)
 	if err != nil {
 		return nil, nil, err
 	}
 	id := newResourceID("snap")
-	release, err := s.reserveSpace(ctx, pool.ID, held, snapshotRecorded(id))
+	unreserve, err := s.reserveSpace(ctx, pool.ID, held, snapshotRecorded(id))
 	if err != nil {
 		return nil, nil, err
 	}
+	done, err := s.intend(store.Intent{Kind: store.IntentCreateVolumes, PoolID: pool.ID, Names: []string{pool.ThinPoolName + "/" + id}})
+	if err != nil {
+		unreserve()
+		return nil, nil, err
+	}
+	release := func() { done(); unreserve() }
 	uuid, err := s.dp.Snapshot(ctx, vol.UUID, id)
 	if err != nil {
 		release()
@@ -720,6 +744,12 @@ func (s *Server) cloneSnapshot(w http.ResponseWriter, r *http.Request, snapID st
 	}
 	defer release()
 	alias := pool.ThinPoolName + "/" + id
+	done, err := s.intend(store.Intent{Kind: store.IntentCreateVolumes, PoolID: pool.ID, Names: []string{alias}})
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	defer done()
 	uuid, err := s.dp.Clone(r.Context(), snap.UUID, id)
 	if err != nil {
 		writeError(w, fmt.Errorf("clone snapshot %s: %w", snap.ID, err))
@@ -1010,6 +1040,17 @@ func (s *Server) handleCreateVolumeGroupSnapshot(w http.ResponseWriter, r *http.
 	// The data plane pauses I/O to every member (hosts' writes wait, nothing fails), snapshots
 	// them all at that instant and resumes I/O, so the snapshots are consistent with each other
 	// whether or not hosts are writing (docs/review-history.md P1-15).
+	vgsID := newResourceID("vgs")
+	aliases := make([]string, 0, len(snaps))
+	for _, sn := range snaps {
+		aliases = append(aliases, sn.Handle)
+	}
+	done, err := s.intend(store.Intent{Kind: store.IntentCreateVolumes, Names: aliases, Group: vgsID})
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	defer done()
 	uuids, err := s.dp.SnapshotGroup(ctx, entries, groupSnapshotQuiesceTimeout)
 	if err != nil {
 		// It may stop at the first failed snapshot and leave earlier ones; remove them.
@@ -1039,7 +1080,7 @@ func (s *Server) handleCreateVolumeGroupSnapshot(w http.ResponseWriter, r *http.
 		snapIDs = append(snapIDs, sn.ID)
 	}
 	vgs := &store.VolumeGroupSnapshot{
-		ID:          newResourceID("vgs"),
+		ID:          vgsID,
 		Name:        req.Name,
 		VolumeIDs:   volIDs,
 		SnapshotIDs: snapIDs,

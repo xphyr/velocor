@@ -31,6 +31,11 @@ type Store interface {
 	// nothing else, so an unchanged revision means nothing was written in between.
 	Revision() (uint64, error)
 
+	// Intents: multi-step changes begun and not finished (intents.go).
+	PutIntent(in *Intent) error
+	DeleteIntent(id string) error
+	ListIntents() ([]*Intent, error)
+
 	// System & Auth
 	GetSystemConfig() (*SystemConfig, error)
 	SaveSystemConfig(cfg *SystemConfig) error

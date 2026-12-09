@@ -102,8 +102,10 @@ test-kernel:
 	@mkdir -p $(dir $(KERNEL_TEST_BIN))
 	CGO_ENABLED=0 go test -c -tags kernelintegration -o $(KERNEL_TEST_BIN) ./internal/kernel/
 	CGO_ENABLED=0 go test -c -tags kernelintegration -o $(KERNEL_TEST_BIN)plane ./internal/dataplane/kernelplane/
+	CGO_ENABLED=0 go test -c -tags kernelintegration -o $(KERNEL_TEST_BIN)csi ./internal/csi/
 	cd internal/kernel && sudo $(abspath $(KERNEL_TEST_BIN)) -test.v -test.count=1 -test.timeout 30m -test.run '$(KERNEL_TEST_RUN)'
 	sudo $(abspath $(KERNEL_TEST_BIN))plane -test.v -test.count=1 -test.timeout 30m -test.run '$(KERNEL_TEST_RUN)'
+	sudo $(abspath $(KERNEL_TEST_BIN))csi -test.v -test.count=1 -test.timeout 30m -test.run '$(or $(KERNEL_TEST_RUN),OnKernel)'
 
 # The same tests in a throwaway Fedora Cloud VM under KVM: no root needed (CI runs this).
 test-kernel-vm:

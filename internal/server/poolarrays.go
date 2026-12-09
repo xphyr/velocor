@@ -95,6 +95,11 @@ func (s *Server) handleAddPoolArray(w http.ResponseWriter, r *http.Request) {
 
 		// Recorded first, so the disks are bound to the pool; undone if the data plane fails.
 		array = store.NextArrayName(pool)
+		done, err := s.intend(store.Intent{Kind: store.IntentAddArray, PoolID: pool.ID, Arrays: []string{array}})
+		if err != nil {
+			return err
+		}
+		defer done()
 		if _, err := s.store.AddPoolArray(pool.ID, array, req.DiskIDs); err != nil {
 			return err
 		}

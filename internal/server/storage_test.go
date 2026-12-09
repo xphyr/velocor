@@ -20,18 +20,20 @@ import (
 )
 
 type harness struct {
-	t     *testing.T
-	st    *store.BoltStore
-	fake  *planetest.Fake
-	ts    *httptest.Server
-	srv   *Server
-	rec   *reconciler.Reconciler
-	admin string
+	t      *testing.T
+	dbPath string
+	st     *store.BoltStore
+	fake   *planetest.Fake
+	ts     *httptest.Server
+	srv    *Server
+	rec    *reconciler.Reconciler
+	admin  string
 }
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
-	st, err := store.OpenBoltStore(filepath.Join(t.TempDir(), "srv.db"))
+	dbPath := filepath.Join(t.TempDir(), "srv.db")
+	st, err := store.OpenBoltStore(dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +47,7 @@ func newHarness(t *testing.T) *harness {
 	rec := reconciler.New(st, f, nil, nil)
 	srv := New(st, f, nil, authMgr, rec, nil)
 	srv.os.reboot = func() { t.Log("reboot requested (fake)") } // never the real one
-	h := &harness{t: t, st: st, fake: f, srv: srv, rec: rec, ts: httptest.NewServer(srv.Handler())}
+	h := &harness{t: t, dbPath: dbPath, st: st, fake: f, srv: srv, rec: rec, ts: httptest.NewServer(srv.Handler())}
 	t.Cleanup(h.ts.Close)
 	code, resp := h.do("POST", "/api/v1/auth/login", "", map[string]any{"username": "admin", "password": "admin-pass-123"})
 	if code != http.StatusOK {

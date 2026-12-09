@@ -61,6 +61,7 @@ type Reconciler struct {
 	unmanagedGrace  *time.Duration // nil: defaultUnmanagedGrace
 
 	started time.Time
+	runID   string // this run of velod (intents.go)
 
 	mu       sync.Mutex
 	state    State
@@ -78,6 +79,7 @@ func New(st store.Store, dp dataplane.Plane, hwMgr *hardware.Manager, logger *sl
 		hw:      hwMgr,
 		logger:  logger,
 		started: time.Now(),
+		runID:   newRunID(),
 	}
 }
 
@@ -190,6 +192,10 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context) (State, error) {
 		p.errs = append(p.errs, fmt.Sprintf("bring up the pools: %v", err))
 	}
 
+	// What an earlier run of velod was killed in the middle of, before the pools are judged.
+	if examined {
+		r.resolveIntents(ctx, p)
+	}
 	poolOnline := r.reconcilePools(ctx, p, examined)
 	r.purgeDeletedVolumes(ctx, p, poolOnline)
 	r.purgeDeletedSnapshots(ctx, p, poolOnline)
