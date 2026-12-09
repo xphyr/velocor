@@ -35,12 +35,16 @@ norm() { echo "${1#sha256:}"; }
 refs=()
 for name in velocor-velod velocor-prometheus velocor-alertmanager; do
   ref="$(awk -F= '/^Image=/{print $2; exit}' "/usr/share/containers/systemd/${name}.container")"
-  archive="/usr/share/velocor/images/${name}.oci.tar"
-  [[ -n "$ref" && -f "$archive" ]] || { echo "no embedded image for ${name}" >&2; continue; }
+  # An OCI layout (velocor-embed-image); its index names the image repo:tag.
+  layout="/usr/share/velocor/images/${name}"
+  [[ -n "$ref" && -f "$layout/index.json" ]] || { echo "no embedded image for ${name}" >&2; continue; }
   if ! podman image exists "$ref"; then
-    echo "Loading ${ref} from ${archive}"
-    podman load -q -i "$archive"
-    podman image exists "$ref" || { echo "loaded ${archive} but ${ref} is still missing" >&2; exit 1; }
+    tagged="$(jq -r '.manifests[0].annotations["org.opencontainers.image.ref.name"] // empty' "$layout/index.json")"
+    [[ -n "$tagged" ]] || { echo "${layout} doesn't name its image" >&2; exit 1; }
+    echo "Loading ${ref} from ${layout}"
+    # skopeo keeps the manifest as it is, so podman finds the image by its digest.
+    skopeo copy -q "oci:${layout}" "containers-storage:${tagged}"
+    podman image exists "$ref" || { echo "loaded ${layout} but ${ref} is still missing" >&2; exit 1; }
   fi
   refs+=("$ref")
 done

@@ -1,8 +1,9 @@
 [Unit]
 Description=Preload embedded Velocor container images into Podman storage
 DefaultDependencies=no
-# podman's tmpfiles rule (R! /var/tmp/container_images*) removes the directory podman load writes
-# to at boot: load only after systemd-tmpfiles-setup is done with it.
+# podman's tmpfiles rule (R! /var/tmp/container_images*) removes the directory an image is
+# loaded through (by skopeo, as by podman load) at boot: load only after systemd-tmpfiles-setup
+# is done with it.
 After=local-fs.target systemd-tmpfiles-setup.service
 Before=velocor-velod.service
 ConditionPathExists=/usr/share/velocor/images

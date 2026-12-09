@@ -124,37 +124,41 @@ COPY deploy/bootc/velocor-console-banner.sh /usr/libexec/velocor-console-banner
 COPY deploy/bootc/velocor-console.service /usr/lib/systemd/system/velocor-console.service
 COPY deploy/bootc/90-velocor-banner /usr/lib/NetworkManager/dispatcher.d/90-velocor-banner
 
-# Embed the container images (oci-archive keeps the registry manifest digest, so podman finds
-# them by digest after loading) and pin the quadlets to exactly what was embedded.
 COPY deploy/bootc/velocor-preload-images.sh /usr/libexec/velocor-preload-images
 COPY deploy/bootc/velocor-preload-images.service /usr/lib/systemd/system/velocor-preload-images.service
 COPY deploy/bootc/velocor-scrub-stop.sh /usr/libexec/velocor-scrub-stop
 COPY deploy/bootc/velocor-scrub-stop.service /usr/lib/systemd/system/velocor-scrub-stop.service
 COPY deploy/bootc/velocor-exports-stop.sh /usr/libexec/velocor-exports-stop
 COPY deploy/bootc/velocor-exports-stop.service /usr/lib/systemd/system/velocor-exports-stop.service
-# Registry credentials for private registries come in as a build secret (mounted for this step
-# only, never written to a layer); `make image-os` passes REGISTRY_AUTH_FILE, or an empty one.
-RUN --mount=type=secret,id=registry-auth set -eu; \
-    tls=""; [ "${INSECURE_REGISTRY}" = "true" ] && tls="--src-tls-verify=false"; \
-    auth=""; [ -s /run/secrets/registry-auth ] && auth="--authfile /run/secrets/registry-auth"; \
-    mkdir -p /usr/share/velocor/images; \
-    embed() { \
-      ref="$1" name="$2"; \
-      case "$ref" in */*@sha256:*) ;; *) echo "$name image '$ref' must be pinned by digest (repo@sha256:...)" >&2; exit 1 ;; esac; \
-      repo="${ref%@*}" tag="${IMAGE_TAG}"; \
-      case "${repo##*/}" in *:*) tag="${repo##*:}"; repo="${repo%:*}" ;; esac; \
-      archive="/usr/share/velocor/images/$name.oci.tar"; \
-      skopeo copy -q $tls $auth "docker://${repo}@${ref##*@}" "oci-archive:$archive:$repo:$tag"; \
-      digest="$(skopeo inspect --format '{{.Digest}}' "oci-archive:$archive")"; \
-      sed -i "s|^Image=.*|# Built from $repo:$tag\nImage=${repo}@${digest}|" "/usr/share/containers/systemd/$name.container"; \
-      echo "$name: Image=${repo}@${digest} ($repo:$tag)"; \
-    }; \
-    embed "${VELOD_IMAGE}" velocor-velod; \
-    embed "${PROMETHEUS_IMAGE}" velocor-prometheus; \
-    embed "${ALERTMANAGER_IMAGE}" velocor-alertmanager; \
+
+# Embed the container images and pin the quadlets to exactly what was embedded. Each image is an
+# OCI layout (it keeps the registry manifest digest, so podman finds the image by digest once
+# loaded) in a layer of its own that is the same from build to build while the image is: an
+# upgrade downloads only the images that changed, and of velod only its own layers, not its
+# Fedora base (velocor-embed-image; docs/review-history.md L-5). Registry credentials for private
+# registries come in as a build secret (mounted for each step only, never written to a layer);
+# `make image-os` passes REGISTRY_AUTH_FILE, or an empty one. Scratch space is tmpfs, so no step
+# leaves anything else in its layer.
+COPY deploy/bootc/velocor-embed-image.sh /usr/libexec/velocor-embed-image
+RUN --mount=type=secret,id=registry-auth --mount=type=tmpfs,target=/var/tmp --mount=type=tmpfs,target=/var/lib/containers/cache \
+    /usr/libexec/velocor-embed-image "${ALERTMANAGER_IMAGE}" velocor-alertmanager
+RUN --mount=type=secret,id=registry-auth --mount=type=tmpfs,target=/var/tmp --mount=type=tmpfs,target=/var/lib/containers/cache \
+    /usr/libexec/velocor-embed-image "${PROMETHEUS_IMAGE}" velocor-prometheus
+RUN --mount=type=secret,id=registry-auth --mount=type=tmpfs,target=/var/tmp --mount=type=tmpfs,target=/var/lib/containers/cache \
+    /usr/libexec/velocor-embed-image "${VELOD_IMAGE}" velocor-velod first-layer
+RUN --mount=type=secret,id=registry-auth --mount=type=tmpfs,target=/var/tmp --mount=type=tmpfs,target=/var/lib/containers/cache \
+    /usr/libexec/velocor-embed-image "${VELOD_IMAGE}" velocor-velod
+RUN set -eu; \
+    for name in velocor-velod velocor-prometheus velocor-alertmanager; do \
+      index="/usr/share/velocor/images/$name/index.json"; \
+      ref="$(jq -er '.manifests[0].annotations["org.opencontainers.image.ref.name"]' "$index")"; \
+      digest="$(jq -er '.manifests[0].digest' "$index")"; \
+      repo="${ref%:*}"; \
+      sed -i "s|^Image=.*|# Built from $ref\nImage=${repo}@${digest}|" "/usr/share/containers/systemd/$name.container"; \
+    done; \
     ! grep -q '@VELOCOR_' /usr/share/containers/systemd/velocor-*.container
 
-RUN chmod 0755 /usr/libexec/velocor-console-banner /usr/libexec/velocor-preload-images /usr/libexec/velocor-scrub-stop /usr/libexec/velocor-exports-stop /usr/libexec/velocor-rps /usr/lib/NetworkManager/dispatcher.d/90-velocor-banner && \
+RUN chmod 0755 /usr/libexec/velocor-console-banner /usr/libexec/velocor-preload-images /usr/libexec/velocor-scrub-stop /usr/libexec/velocor-exports-stop /usr/libexec/velocor-embed-image /usr/libexec/velocor-rps /usr/lib/NetworkManager/dispatcher.d/90-velocor-banner && \
     systemctl disable bootc-fetch-apply-updates.timer && \
     systemctl mask raid-check.timer mdmonitor.service mdmonitor-oneshot.timer && \
     systemctl enable velocor-console.service velocor-preload-images.service velocor-scrub-stop.service velocor-exports-stop.service vmtoolsd.service qemu-guest-agent.service && \
