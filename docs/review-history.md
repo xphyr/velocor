@@ -375,6 +375,29 @@ How things are tested: [testing.md](testing.md).
   attached now failing with a nonsense path (and passing with force): now refused as not
   attached.
 
+## Delta OS upgrades (L-5)
+
+- **L-5. An upgrade downloads what changed, not the embedded images again.** bootc fetches only
+  the layers of the new OS image it doesn't have. Each build changed one 227 MB layer holding all
+  three embedded image archives (velod, Prometheus, Alertmanager) although only about 8 MB of
+  velod was new, so an upgrade on the same Fedora base downloaded 257 MB of 1.35 GB (measured
+  between dev-99ec00b and dev-12c4309). Each image is now an OCI layout in a layer of its own
+  (`velocor-embed-image`), velod's Fedora base layer in another, with every time set to the
+  epoch and scratch space on tmpfs, so a layer whose contents didn't change is byte-identical;
+  the preload service loads a layout with skopeo, which keeps the digest the quadlets pin.
+  Measured locally, same base, two velod builds: 257 MB of new layers before, 38 MB after (the
+  `dnf install` layer, 27 MB, which records install times and so changes every build; veloctl
+  3 MB; velod 8 MB). A new Fedora base adds whatever Fedora changed (its image comes in about 65
+  layers split by package; 260–530 MB between builds days apart, most of it a new kernel and its
+  initramfs), plus velod's base (59 MB) when fedora-minimal changed. Evaluated and not used:
+  **rechunking** the whole image (`rpm-ostree compose build-chunked-oci`; 192 MB per build, as
+  it puts every file outside a package, the initramfs among them, in one 144 MB layer); **ostree
+  static deltas** (need an ostree repository served beside the registry; bootc pulls container
+  images); **zstd:chunked** (partial pulls are podman's, not bootc's) and **registry layer
+  deltas** (no registry or client support). Nothing changes for signing (the OS image is signed
+  as a whole by CI) and no fallback is needed: a pull fetches every layer it lacks, all of them
+  if need be.
+
 ## Build, packaging and CI (B)
 
 - **B1/B2.** The OS image embeds the velod and SPDK images built in the same run, referenced by

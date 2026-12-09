@@ -47,9 +47,6 @@ doesn't block the rest.
   md can't turn a RAID1 into a RAID10 in place, and an array holding data can't leave its pool
   (`pvmove` first). Only if asked for.
 - [ ] **P1-6 (feature). High availability.** Two appliances, ANA paths; after the release.
-- [ ] **L-5. Delta OS upgrades.** Each `bootc upgrade` pulls most of the image (rolling base).
-  Evaluate ostree static deltas, rechunking, zstd:chunked and OCI layer deltas; measure between
-  two real builds; signing and a full-pull fallback.
 - [ ] **L-2 (rest).** Retest CBT with a backup tool that uses the Kubernetes SnapshotMetadata API
   once one does (Kasten 9.0 doesn't; Velero, ...).
 - [ ] **B24 (rest).** Move to Fedora 46 once it's released (not on request before); compare
