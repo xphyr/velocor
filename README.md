@@ -379,7 +379,8 @@ RAID5 (three or more disks, survives one lost disk) and RAID6 (four or more, sur
 md's parity levels. A RAID5 keeps a partial parity log, so a power cut while a disk is missing
 can't leave wrong parity behind; md has none for RAID6, so a RAID6 that lost power while
 missing a disk waits until an operator starts it (`veloctl pool start-degraded <pool-id>
---force`). Parity costs write speed: every small write reads and rewrites parity.
+--force`). Parity costs write speed: every small write reads and rewrites parity, and RAID5's
+log costs more (a lot on the lab VM; see docs/performance.md).
 
 A RAID1, RAID5 or RAID6 pool grows once each of its disks has been replaced by a larger one (`veloctl pool
 replace`, one disk at a time, waiting for each rebuild): the pool then shows how much room it
