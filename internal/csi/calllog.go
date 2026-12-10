@@ -2,7 +2,7 @@ package csi
 
 import (
 	"context"
-	"log"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -10,36 +10,32 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+// callLogger returns the interceptor that logs every CSI call (logCalls) to logger.
+func callLogger(logger *slog.Logger) grpc.UnaryServerInterceptor {
+	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		return logCalls(ctx, logger, req, info, handler)
+	}
+}
+
 // logCalls logs every CSI call that changes something (docs/review-history.md P2-7): method, the volume,
 // snapshot or node it concerns, duration and result, so failures show in the driver's log and
 // not only as Kubernetes events. Frequent read-only calls are logged only when they fail.
 // Requests themselves are never logged: they can carry secrets.
-func logCalls(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+func logCalls(ctx context.Context, logger *slog.Logger, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
 	start := time.Now()
 	resp, err := handler(ctx, req)
 	method := info.FullMethod[strings.LastIndexByte(info.FullMethod, '/')+1:]
 	if err == nil && quietCSIMethod(method) {
 		return resp, err
 	}
-	var b strings.Builder
-	b.WriteString("csi ")
-	b.WriteString(method)
-	for _, f := range callFields(req) {
-		b.WriteByte(' ')
-		b.WriteString(f)
-	}
-	b.WriteString(" took=")
-	b.WriteString(time.Since(start).Round(time.Millisecond).String())
+	attrs := append([]any{"method", method}, callFields(req)...)
+	attrs = append(attrs, "took", time.Since(start).Round(time.Millisecond))
 	if err != nil {
 		st := status.Convert(err)
-		b.WriteString(" result=")
-		b.WriteString(st.Code().String())
-		b.WriteString(": ")
-		b.WriteString(st.Message())
+		logger.Log(ctx, slog.LevelWarn, "csi call", append(attrs, "result", st.Code().String(), "err", st.Message())...)
 	} else {
-		b.WriteString(" result=OK")
+		logger.Log(ctx, slog.LevelInfo, "csi call", append(attrs, "result", "OK")...)
 	}
-	log.Print(b.String())
 	return resp, err
 }
 
@@ -54,12 +50,12 @@ func quietCSIMethod(m string) bool {
 	return false
 }
 
-// callFields picks the identifiers a request names, as key=value.
-func callFields(req any) []string {
-	var out []string
+// callFields picks the identifiers a request names, as key/value pairs.
+func callFields(req any) []any {
+	var out []any
 	add := func(k, v string) {
 		if v != "" {
-			out = append(out, k+"="+v)
+			out = append(out, k, v)
 		}
 	}
 	if r, ok := req.(interface{ GetName() string }); ok {

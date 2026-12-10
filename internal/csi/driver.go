@@ -3,6 +3,7 @@ package csi
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/url"
 	"os"
@@ -47,6 +48,8 @@ type DriverConfig struct {
 	// finds what nodes reported; nil gives every node the derived names.
 	HostIdentity   HostIdentity
 	NodeIdentities NodeIdentities
+	// Logger: where the driver logs (nil: slog's default).
+	Logger *slog.Logger
 	// KubeletDir: the kubelet's root directory, where the node plugin finds its staged volumes
 	// to repair their paths (paths.go); "" turns that off.
 	KubeletDir string
@@ -73,14 +76,21 @@ func NewDriver(cfg DriverConfig) (*Driver, error) {
 	if cfg.Mode == "" {
 		cfg.Mode = ModeAll
 	}
+	logger := cfg.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
 	if cfg.Mounter == nil {
 		m := NewLinuxMounter()
 		m.Auth = cfg.Credentials
 		m.HostIQN = cfg.HostIdentity.InitiatorIQN
 		cfg.Mounter = m
 	}
+	if m, ok := cfg.Mounter.(*LinuxMounter); ok && m.Logger == nil {
+		m.Logger = logger
+	}
 
-	srv := grpc.NewServer(grpc.UnaryInterceptor(logCalls))
+	srv := grpc.NewServer(grpc.UnaryInterceptor(callLogger(logger)))
 	metadata := cfg.SnapshotMetadata && cfg.Mode != ModeNode
 	ids := NewIdentityServer(cfg.DriverName, cfg.Client)
 	ids.snapshotMetadata = metadata
@@ -96,23 +106,27 @@ func NewDriver(cfg DriverConfig) (*Driver, error) {
 		cs.SetDefaultPortals(cfg.DefaultPortals)
 		cs.SetCredentials(cfg.Credentials)
 		cs.SetNodeIdentities(cfg.NodeIdentities)
+		cs.SetLogger(logger)
 		csi.RegisterControllerServer(srv, cs)
 		csi.RegisterGroupControllerServer(srv, NewGroupControllerServer(cfg.Client))
 		node = NewNodeServer(cfg.NodeID, cfg.Mounter)
 		node.SetHostIdentity(cfg.HostIdentity)
 		node.SetKubeletDir(cfg.KubeletDir)
+		node.SetLogger(logger)
 		csi.RegisterNodeServer(srv, node)
 	case ModeController:
 		cs := NewControllerServer(cfg.Client)
 		cs.SetDefaultPortals(cfg.DefaultPortals)
 		cs.SetCredentials(cfg.Credentials)
 		cs.SetNodeIdentities(cfg.NodeIdentities)
+		cs.SetLogger(logger)
 		csi.RegisterControllerServer(srv, cs)
 		csi.RegisterGroupControllerServer(srv, NewGroupControllerServer(cfg.Client))
 	case ModeNode:
 		node = NewNodeServer(cfg.NodeID, cfg.Mounter)
 		node.SetHostIdentity(cfg.HostIdentity)
 		node.SetKubeletDir(cfg.KubeletDir)
+		node.SetLogger(logger)
 		csi.RegisterNodeServer(srv, node)
 	default:
 		return nil, fmt.Errorf("unsupported driver mode %q", cfg.Mode)

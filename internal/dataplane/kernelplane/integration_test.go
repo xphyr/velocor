@@ -867,7 +867,9 @@ func TestSettleResumesSuspendedLVs(t *testing.T) {
 	devT, _ := e.volume("vol-t", 16*mib)
 	fill(t, devS, 0, 16*mib, 3)
 	fill(t, devT, 0, 16*mib, 4)
-	dm := func(lv string) string { return strings.ReplaceAll(e.vg, "-", "--") + "-" + strings.ReplaceAll(lv, "-", "--") }
+	dm := func(lv string) string {
+		return strings.ReplaceAll(e.vg, "-", "--") + "-" + strings.ReplaceAll(lv, "-", "--")
+	}
 	e.run("dmsetup", "suspend", dm("vol-s"))
 	e.run("dmsetup", "load", dm("vol-t"), "--table", e.run("dmsetup", "table", dm("vol-t")))
 	e.run("dmsetup", "suspend", dm("vol-t"))

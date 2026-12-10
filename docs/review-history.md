@@ -438,7 +438,10 @@ How things are tested: [testing.md](testing.md).
   and velod's log said only `status=500`: the cause went to the client alone, and a read that
   fails isn't in the audit log at all. Every 5xx is now logged at error level with the method,
   path and error. The kernel data plane and the monitoring manager log through velod's logger
-  (they used slog's default handler), which is also made the default for anything else.
+  (they used slog's default handler), which is also made the default for anything else. The CSI
+  driver logs the same way (it used Go's `log` package): one logger, handed to the controller,
+  node, mounter and node identities, with fields instead of formatted text; its log of CSI calls
+  (P2-7) gives `method`, the IDs, `took` and `result`, a failed call at warning level with `err`.
 
 ## Build, packaging and CI (B)
 
