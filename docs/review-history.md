@@ -403,6 +403,38 @@ How things are tested: [testing.md](testing.md).
   from its layout and removed the old one, and Prometheus and Alertmanager, removed from
   podman's storage, came back from theirs under the digests the quadlets pin.
 
+## velod killed in the middle of a change (T-1)
+
+- **T-1. Multi-step changes are finished or undone after velod is killed.** An API operation of
+  several data-plane steps killed in between left damage no restart repaired: a pool stuck
+  "creating" (its name taken), an added array never put into the thin pool (its disks bound, the
+  space never usable, retry and grow refused), and volumes, snapshots or clones in the data plane
+  without records (reported as unmanaged, never removable). Such an operation now records an
+  intent before its first step and drops it when done (`store.Intent`); the reconciler resolves
+  another run's intents after Settle: it undoes pool, volume, snapshot, clone and group snapshot
+  creation the client never got, and finishes adding an array and deleting a pool. A restored
+  backup drops its intents. `TestCrashMidOperation` stops each of 16 operations after every
+  data-plane step and checks a new server on the same database and data plane leaves nothing over
+  or stuck and a retry works. 2069ad7.
+- **T-1. LVs a killed LVM command left suspended.** In the lab, a kill during a snapshot killed
+  `lvcreate` after LVM had committed the snapshot and before it resumed the origin: the volume
+  stayed suspended (its I/O waits), and the next reconciler pass's `mdadm --examine --scan`, which
+  read every block device, waited in the kernel for 17 hours, so the change was never resolved.
+  Every LVM command velod runs that changes something now holds a lock shared; Settle first
+  resumes the suspended LVs of velod's volume groups holding it alone (so what it finds is left
+  over), dropping a table LVM loaded and never swapped in and reloading the group's tables from
+  LVM's committed metadata; and looking for arrays reads only the claimed disks in no array.
+  c4d6e3b.
+- **T-1. The CSI driver against a real data plane outside a cluster:** csi-sanity, and a write,
+  snapshot, restore, online expansion and raw block over NVMe/TCP and iSCSI, with the driver's
+  real node code against velod on the kernel data plane, in the kernel-test VM. 2069ad7.
+- Lab (disk-test VM, dev-c4d6e3b, `systemctl kill -s KILL` on velod at delays spread over each
+  operation, then a reconcile): 10 snapshot creates (one left the origin suspended: resumed at
+  start and the snapshot deleted; one more undone), 8 volume creates (killed after the record was
+  written: kept, as a retry by name returns them) and 6 pool creates (3 undone, the array and
+  volume group removed and the disks free again). Nothing suspended, unmanaged or stuck after
+  any of them. On dev-2069ad7 the same trials had found the suspended origin.
+
 ## Build, packaging and CI (B)
 
 - **B1/B2.** The OS image embeds the velod and SPDK images built in the same run, referenced by

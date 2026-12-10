@@ -38,8 +38,6 @@ doesn't block the rest.
 
 - [ ] **P1-1 (rest).** Alert delivery to a real email / webhook receiver is untested;
   Slack / PagerDuty-native receivers (webhook covers them through relays).
-- [ ] **T-1. Test gaps.** Killing velod in the middle of a multi-step API operation; the CSI driver
-  against a real data plane outside a cluster.
 
 ## Later
 
