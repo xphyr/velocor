@@ -122,7 +122,15 @@ func (f *fakeMounter) GetVolumeStats(_ string) (VolumeStats, error) {
 	}, nil
 }
 
+// kernelIntegration is set in the kernelintegration build (kernel_integration_test.go).
+var kernelIntegration bool
+
 func TestCSISanitySuite(t *testing.T) {
+	if kernelIntegration {
+		// Ginkgo runs one suite per process: that build runs csi-sanity against the real data
+		// plane (TestCSISanityOnKernel); the unit tests run this one.
+		t.Skip("the kernelintegration build runs TestCSISanityOnKernel instead")
+	}
 	tmp := t.TempDir()
 	st, err := store.OpenBoltStore(filepath.Join(tmp, "velocor.db"))
 	if err != nil {

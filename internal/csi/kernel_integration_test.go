@@ -207,6 +207,8 @@ func (kt *kit) driver() string {
 }
 
 // The CSI sanity suite, every node call made for real over NVMe/TCP.
+func init() { kernelIntegration = true }
+
 func TestCSISanityOnKernel(t *testing.T) {
 	kt := newKit(t)
 	cfg := sanity.NewTestConfig()
