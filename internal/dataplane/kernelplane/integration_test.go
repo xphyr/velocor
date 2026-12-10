@@ -857,6 +857,44 @@ func TestExamineDisksAndClaimedSettle(t *testing.T) {
 	e.disks = []string{e.disks[0], c}
 }
 
+// An LVM command killed in the middle of a snapshot leaves the origin suspended (lab, T-1), and
+// one killed after loading a new table leaves that table loaded too: Settle resumes both before
+// anything reads them, and I/O goes on.
+func TestSettleResumesSuspendedLVs(t *testing.T) {
+	e := newEnv(t)
+	e.pool()
+	devS, _ := e.volume("vol-s", 16*mib)
+	devT, _ := e.volume("vol-t", 16*mib)
+	fill(t, devS, 0, 16*mib, 3)
+	fill(t, devT, 0, 16*mib, 4)
+	dm := func(lv string) string { return strings.ReplaceAll(e.vg, "-", "--") + "-" + strings.ReplaceAll(lv, "-", "--") }
+	e.run("dmsetup", "suspend", dm("vol-s"))
+	e.run("dmsetup", "load", dm("vol-t"), "--table", e.run("dmsetup", "table", dm("vol-t")))
+	e.run("dmsetup", "suspend", dm("vol-t"))
+	idle, _ := e.disk(64 * mib) // claimed and in no array: Settle looks for arrays on it
+
+	settled := make(chan error, 1)
+	go func() { settled <- e.p.Settle(e.ctx, append([]string{idle}, e.disks...)) }()
+	select {
+	case err := <-settled:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Minute):
+		t.Fatal("Settle hangs") // reading a suspended device
+	}
+	for _, lv := range []string{"vol-s", "vol-t"} {
+		if st := e.run("dmsetup", "info", "-c", "--noheadings", "-o", "suspended", dm(lv)); st != "Active" {
+			t.Errorf("%s: %s", lv, st)
+		}
+		if tbl := e.run("dmsetup", "table", "--inactive", dm(lv)); tbl != "" {
+			t.Errorf("%s keeps an inactive table: %s", lv, tbl)
+		}
+	}
+	verify(t, devS, 0, 16*mib, 3)
+	verify(t, devT, 0, 16*mib, 4)
+}
+
 // RAID10 over four disks: a thin volume's data survives losing a disk and the rebuild onto a
 // new one.
 func TestRAID10(t *testing.T) {

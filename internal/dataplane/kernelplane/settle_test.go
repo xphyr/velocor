@@ -157,6 +157,10 @@ func TestSettleResumesLeftoversFirst(t *testing.T) {
 	if resume < 0 || mdadm < 0 || resume > mdadm {
 		t.Fatalf("resume at %d, mdadm at %d: %v", resume, mdadm, c)
 	}
+	// Only the claimed disk in no array: reading every block device would wait on a suspended one.
+	if want := "mdadm --examine --scan --verbose " + disk; c[mdadm] != want {
+		t.Fatalf("ran %q, want %q", c[mdadm], want)
+	}
 }
 
 // Looking for arrays to assemble reads every block device, so Settle does it only when a claimed
