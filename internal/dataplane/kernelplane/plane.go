@@ -61,6 +61,8 @@ type Plane struct {
 	// Secrets opens initiator groups' credentials for the targets; without it, exports whose
 	// initiators must authenticate fail (and those without credentials work as ever).
 	Secrets *secrets.Box
+	// Logger gets what the plane notes beside its answers (velod's logger; nil: slog's default).
+	Logger *slog.Logger
 	// StateDir, if set, keeps the scrubs started (scrubs.json) across velod restarts; md itself
 	// keeps only its last action. A directory cleared at boot (/run/velocor), as md's is.
 	StateDir string
@@ -121,6 +123,13 @@ var _ dataplane.Plane = (*Plane)(nil)
 // userspace driver to the kernel's nvme driver.
 func New(k *kernel.Plane, hw *hardware.Manager) *Plane {
 	return &Plane{k: k, hw: hw, MetadataGrowAt: 50, waiting: map[string]kernel.ExaminedArray{}, scrubs: map[string]*scrubRun{}}
+}
+
+func (p *Plane) log() *slog.Logger {
+	if p.Logger != nil {
+		return p.Logger
+	}
+	return slog.Default()
 }
 
 // tagged keeps an error's text while also matching a dataplane error.
@@ -233,10 +242,10 @@ func (p *Plane) restoreParityLogs() {
 			continue
 		}
 		if err := p.k.SetConsistencyPolicy(name, "ppl"); err != nil {
-			slog.Warn("cannot turn the partial parity log back on", "array", name, "policy", st.ConsistencyPolicy, "err", err)
+			p.log().Warn("cannot turn the partial parity log back on", "array", name, "policy", st.ConsistencyPolicy, "err", err)
 			continue
 		}
-		slog.Info("partial parity log turned back on", "array", name, "was", st.ConsistencyPolicy)
+		p.log().Info("partial parity log turned back on", "array", name, "was", st.ConsistencyPolicy)
 	}
 }
 
@@ -341,7 +350,7 @@ func (p *Plane) resumeLVs(ctx context.Context) error {
 	}
 	resumed, err := p.k.ResumeSuspendedLVs(ctx, names)
 	if len(resumed) > 0 {
-		slog.Warn("resumed volumes an interrupted LVM command left suspended", "volumes", resumed)
+		p.log().Warn("resumed volumes an interrupted LVM command left suspended", "volumes", resumed)
 	}
 	if err != nil {
 		return fmt.Errorf("resume suspended volumes: %w", err)

@@ -434,6 +434,11 @@ How things are tested: [testing.md](testing.md).
   written: kept, as a retry by name returns them) and 6 pool creates (3 undone, the array and
   volume group removed and the disks free again). Nothing suspended, unmanaged or stuck after
   any of them. On dev-2069ad7 the same trials had found the suspended origin.
+- **Server errors are logged with their cause.** In that lab run one pool delete answered 500
+  and velod's log said only `status=500`: the cause went to the client alone, and a read that
+  fails isn't in the audit log at all. Every 5xx is now logged at error level with the method,
+  path and error. The kernel data plane and the monitoring manager log through velod's logger
+  (they used slog's default handler), which is also made the default for anything else.
 
 ## Build, packaging and CI (B)
 
