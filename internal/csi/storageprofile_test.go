@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -47,7 +48,7 @@ func TestApplyStorageProfilesWaitsForCDI(t *testing.T) {
 	spec := json.RawMessage(`{"claimPropertySets":[{"accessModes":["ReadWriteMany"],"volumeMode":"Block"}],"cloneStrategy":"csi-clone"}`)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := applyStorageProfiles(ctx, k, []string{"velocor-nvme-tcp"}, spec, 10*time.Millisecond); err != nil {
+	if err := applyStorageProfiles(ctx, slog.Default(), k, []string{"velocor-nvme-tcp"}, spec, 10*time.Millisecond); err != nil {
 		t.Fatal(err)
 	}
 	var got map[string]json.RawMessage

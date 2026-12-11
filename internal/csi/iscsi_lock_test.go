@@ -120,7 +120,7 @@ func TestISCSIDiscoveryConcurrentStages(t *testing.T) {
 	for i := range errs {
 		portal := []string{"192.0.2.10:3260", "198.51.100.10:3260"}[i%2]
 		wg.Go(func() {
-			errs[i] = iscsiLogin(context.Background(), portal, fmt.Sprintf("iqn.t:vol-%d", i), "velocor-x", chap.Credentials{})
+			errs[i] = (&LinuxMounter{}).iscsiLogin(context.Background(), portal, fmt.Sprintf("iqn.t:vol-%d", i), "velocor-x", chap.Credentials{})
 		})
 	}
 	wg.Wait()

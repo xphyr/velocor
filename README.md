@@ -101,7 +101,10 @@ make push IMAGE_PREFIX=registry.example.com/velocor
 The OS image (`velocor-os`) embeds the `velocor-velod` image of the same build, pinned by digest,
 so `make push` pushes that first and the OS image build resolves its digest from the registry. An
 appliance therefore runs exactly the containers it was built and tested with, needs no registry
-at boot, and changes them only through an OS upgrade.
+at boot, and changes them only through an OS upgrade. Each embedded image is a layer of its own
+that stays the same from build to build while the image does, so an upgrade downloads only what
+changed: about 40 MB between two builds on the same Fedora base, more when Fedora has updated
+packages (a new kernel and its initramfs are most of it).
 
 The Go toolchain and the GitHub Actions are pinned (`make check-pins`
 verifies it; Renovate proposes bumps). The Fedora base images follow Fedora's rolling release tag

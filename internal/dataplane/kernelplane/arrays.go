@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -619,7 +618,7 @@ func (p *Plane) saveScrubsLocked() {
 		}
 	}
 	if err != nil {
-		slog.Warn("cannot keep the scrub state", "file", f, "err", err)
+		p.log().Warn("cannot keep the scrub state", "file", f, "err", err)
 	}
 }
 

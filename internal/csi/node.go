@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sync"
@@ -35,6 +36,17 @@ type NodeServer struct {
 	busy             map[string]bool   // volume IDs with an operation in progress
 	kubeletDir       string            // where staged volumes are found, for the path repair (paths.go)
 	pathErrs         map[string]string // volume ID -> the last path repair error logged
+	logger           *slog.Logger      // the driver's (SetLogger); nil: slog's default
+}
+
+// SetLogger gives the node server the driver's logger.
+func (s *NodeServer) SetLogger(l *slog.Logger) { s.logger = l }
+
+func (s *NodeServer) log() *slog.Logger {
+	if s.logger != nil {
+		return s.logger
+	}
+	return slog.Default()
 }
 
 // lockVolume serializes operations per volume. Calls for other volumes proceed, so one hung

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -60,7 +59,7 @@ func (m *LinuxMounter) connectISCSIMultipath(ctx context.Context, addrs []target
 			// The sessions get the node record's replacement timeout (iscsiDiscover: queue until
 			// back): multipathd lowers it on the paths it takes (fast_io_fail_tmo, 5 s), and a
 			// disk it leaves alone is a single path, which needs the long one.
-			if err := iscsiLogin(lctx, iscsiPortalAddr(a.ip, a.port), iqn, iface, m.Auth); err != nil {
+			if err := m.iscsiLogin(lctx, iscsiPortalAddr(a.ip, a.port), iqn, iface, m.Auth); err != nil {
 				results <- result{err: err}
 				return
 			}
@@ -94,7 +93,7 @@ func (m *LinuxMounter) connectISCSIMultipath(ctx context.Context, addrs []target
 		return "", errors.Join(errs...)
 	}
 	if len(errs) > 0 {
-		log.Printf("iSCSI %s: logged in on %d of %d portals: %v", iqn, len(devs), len(addrs), errors.Join(errs...))
+		m.log().Warn("iSCSI volume logged in on some portals only", "iqn", iqn, "logged_in", len(devs), "portals", len(addrs), "err", errors.Join(errs...))
 	}
 	disks := make([]string, len(devs))
 	for i, d := range devs {
@@ -122,20 +121,20 @@ func (m *LinuxMounter) connectISCSIMultipath(ctx context.Context, addrs []target
 // WWID, so multipathd adds the volume's other paths as they come.
 func (m *LinuxMounter) createMultipathMap(ctx context.Context, disk string) string {
 	if out, err := hostTool(ctx, "multipath", m.dev(disk)).CombinedOutput(); err != nil {
-		log.Printf("multipath %s: %v (%s)", disk, err, strings.TrimSpace(string(out)))
+		m.log().Warn("multipath failed", "disk", disk, "err", err, "output", strings.TrimSpace(string(out)))
 	}
 	deadline := time.Now().Add(multipathMapWait)
 	for {
 		dm, err := m.multipathMapOf([]string{disk})
 		if err != nil {
-			log.Printf("volume on %s staged without multipath: %v", disk, err)
+			m.log().Warn("volume staged without multipath", "disk", disk, "err", err)
 			return ""
 		}
 		if dm != "" {
 			return m.dev(dm)
 		}
 		if time.Now().After(deadline) {
-			log.Printf("volume on %s staged without multipath: multipath set up no map for it", disk)
+			m.log().Warn("volume staged without multipath: multipath set up no map for it", "disk", disk)
 			return ""
 		}
 		select {
@@ -170,7 +169,7 @@ func (m *LinuxMounter) waitForMultipathMap(ctx context.Context, disks []string) 
 		}
 		if try == 0 {
 			if out, err := hostTool(ctx, "multipath", m.dev(disks[0])).CombinedOutput(); err != nil {
-				log.Printf("multipath %s: %v (%s)", disks[0], err, strings.TrimSpace(string(out)))
+				m.log().Warn("multipath failed", "disk", disks[0], "err", err, "output", strings.TrimSpace(string(out)))
 			}
 		}
 	}

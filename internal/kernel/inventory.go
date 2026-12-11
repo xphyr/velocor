@@ -59,6 +59,8 @@ func (i *inventory) drop() {
 func (p *Plane) lvm(ctx context.Context, cmd string, args ...string) ([]byte, error) {
 	full := append([]string{cmd, "--config", lvmConfig}, args...)
 	if cmd != "lvs" && cmd != "vgs" && cmd != "pvs" {
+		p.lvmMu.RLock()
+		defer p.lvmMu.RUnlock()
 		p.inv.drop()
 		defer p.inv.drop()
 		return p.Run.Run(ctx, "lvm", full...)

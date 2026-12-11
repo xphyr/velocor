@@ -137,6 +137,8 @@ type Fake struct {
 	failN        map[string]int
 	failErr      map[string]error
 	failAfter    map[string]int
+	crashIn      int           // CrashAfter: changing calls left before the crash
+	crashed      chan struct{} // closed when the crash happened
 	volumes      int
 }
 
@@ -146,7 +148,7 @@ var _ dataplane.Plane = (*Fake)(nil)
 func New(t testing.TB) *Fake {
 	t.Helper()
 	return &Fake{pools: map[string]int{}, targets: map[string]*Target{}, conns: map[string][]dataplane.Connection{},
-		failN: map[string]int{}, failErr: map[string]error{}, failAfter: map[string]int{}}
+		failN: map[string]int{}, failErr: map[string]error{}, failAfter: map[string]int{}, crashed: make(chan struct{})}
 }
 
 // Handle is the handle of the disk added under key (a PCI address or a device path).
@@ -325,6 +327,34 @@ func (f *Fake) FailAfterApplying(method string, n int) {
 	f.failAfter[method] = n
 }
 
+// CrashAfter stops the caller of the nth next call that changes something, once that call has
+// done its work (or failed), as if velod were killed right there: the call never returns, so
+// nothing after it runs. Crashed is closed then. The data plane keeps what was done, as the
+// kernel would. A test goes on with a new server on the same store file (T-1).
+func (f *Fake) CrashAfter(n int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.crashIn = n
+}
+
+// Crashed is closed when a CrashAfter crash happened.
+func (f *Fake) Crashed() <-chan struct{} { return f.crashed }
+
+// crashDue counts a call that changed something toward CrashAfter (f.mu held).
+func (f *Fake) crashDue() bool {
+	if f.crashIn == 0 {
+		return false
+	}
+	f.crashIn--
+	return f.crashIn == 0
+}
+
+// die is the crash: the caller (f.mu not held) never returns.
+func (f *Fake) die() {
+	close(f.crashed)
+	select {}
+}
+
 // Calls lists the calls so far that change something, by method name.
 func (f *Fake) Calls() []string {
 	f.mu.Lock()
@@ -366,7 +396,11 @@ func (f *Fake) begin(method string) (done func(error) error, err error) {
 			f.failAfter[method]--
 			err = fmt.Errorf("%s: %w", method, ErrInjected)
 		}
+		crash := f.crashDue()
 		f.mu.Unlock()
+		if crash {
+			f.die()
+		}
 		return err
 	}, nil
 }
@@ -1629,7 +1663,18 @@ func targetName(exp *store.Export) string {
 }
 
 // ApplyExport converges the target, unless nothing changes (then it isn't recorded as a call).
-func (f *Fake) ApplyExport(_ context.Context, exp *store.Export, vol *store.Volume, acl dataplane.ACL, portals []*store.Portal) error {
+func (f *Fake) ApplyExport(ctx context.Context, exp *store.Export, vol *store.Volume, acl dataplane.ACL, portals []*store.Portal) error {
+	err := f.applyExport(ctx, exp, vol, acl, portals)
+	f.mu.Lock()
+	crash := f.crashDue()
+	f.mu.Unlock()
+	if crash {
+		f.die()
+	}
+	return err
+}
+
+func (f *Fake) applyExport(_ context.Context, exp *store.Export, vol *store.Volume, acl dataplane.ACL, portals []*store.Portal) error {
 	f.mu.Lock()
 	if f.Down != nil {
 		defer f.mu.Unlock()

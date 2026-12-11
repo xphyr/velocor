@@ -7,7 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"log"
+	"log/slog"
 	"net"
 	"os"
 	"os/exec"
@@ -66,6 +66,15 @@ type LinuxMounter struct {
 	Auth chap.Credentials
 	// HostIQN: the host's own initiator name (/etc/iscsi/initiatorname.iscsi), if any.
 	HostIQN string
+	// Logger: the driver's (nil: slog's default).
+	Logger *slog.Logger
+}
+
+func (m *LinuxMounter) log() *slog.Logger {
+	if m != nil && m.Logger != nil {
+		return m.Logger
+	}
+	return slog.Default()
 }
 
 // NewLinuxMounter creates a LinuxMounter.
@@ -310,7 +319,7 @@ func (m *LinuxMounter) ConnectTarget(ctx context.Context, publishCtx map[string]
 		}
 		var errs []error
 		for _, a := range addrs {
-			if err := iscsiLogin(ctx, iscsiPortalAddr(a.ip, a.port), iqn, iface, m.Auth); err != nil {
+			if err := m.iscsiLogin(ctx, iscsiPortalAddr(a.ip, a.port), iqn, iface, m.Auth); err != nil {
 				errs = append(errs, err)
 				continue
 			}
@@ -347,7 +356,7 @@ func (m *LinuxMounter) ConnectTarget(ctx context.Context, publishCtx map[string]
 			return "", errors.Join(errs...)
 		}
 		if len(errs) > 0 {
-			log.Printf("volume %s: connected on %d of %d paths: %v", nqn, connected, len(addrs), errors.Join(errs...))
+			m.log().Warn("NVMe volume connected on some paths only", "nqn", nqn, "connected", connected, "paths", len(addrs), "err", errors.Join(errs...))
 		}
 		return m.waitForNVMeDevice(ctx, nqn, publishCtx["namespace_id"], publishCtx["volume_uuid"])
 	}
@@ -382,8 +391,8 @@ func (m *LinuxMounter) nvmeConnect(ctx context.Context, trtype string, a targetA
 }
 
 // iscsiLogin discovers iqn at portal and logs in through iface.
-func iscsiLogin(ctx context.Context, portal, iqn, iface string, auth chap.Credentials) error {
-	if err := iscsiDiscover(ctx, portal, iqn, iface, auth); err != nil {
+func (m *LinuxMounter) iscsiLogin(ctx context.Context, portal, iqn, iface string, auth chap.Credentials) error {
+	if err := m.iscsiDiscover(ctx, portal, iqn, iface, auth); err != nil {
 		return err
 	}
 	// Ignore error if already logged in (exit code 15).
@@ -397,13 +406,13 @@ func iscsiLogin(ctx context.Context, portal, iqn, iface string, auth chap.Creden
 // iscsiDiscover discovers the portal's targets and makes sure iqn's record there won't log in
 // at boot, under the portal's lock. -o new only adds records: the default also rewrites the
 // existing ones (other volumes' records, which their logins read, and their node.startup).
-func iscsiDiscover(ctx context.Context, portal, iqn, iface string, auth chap.Credentials) error {
+func (m *LinuxMounter) iscsiDiscover(ctx context.Context, portal, iqn, iface string, auth chap.Credentials) error {
 	// Before any lock: volumes staged together probe a portal that's down at the same time.
 	if err := portalProbe(ctx, portal); err != nil {
 		return fmt.Errorf("iSCSI portal %s doesn't answer: %w", portal, err)
 	}
 	defer lockISCSIPortal(portal)()
-	if err := iscsiSendTargets(ctx, portal, iface, iqn); err != nil {
+	if err := m.iscsiSendTargets(ctx, portal, iface, iqn); err != nil {
 		return err
 	}
 	for _, kv := range [][2]string{
@@ -432,7 +441,7 @@ func iscsiDiscover(ctx context.Context, portal, iqn, iface string, auth chap.Cre
 // node (dozens per node on the clusters). So the records it made for other targets are deleted
 // again. Only those: a record that was there before may be another volume's, between its own
 // discovery and its login. Every discovery holds iscsiDiscoveryMu, so none runs in between.
-func iscsiSendTargets(ctx context.Context, portal, iface, iqn string) error {
+func (m *LinuxMounter) iscsiSendTargets(ctx context.Context, portal, iface, iqn string) error {
 	iscsiDiscoveryMu.Lock()
 	defer iscsiDiscoveryMu.Unlock()
 	before, berr := iscsiNodeRecords(ctx)
@@ -443,7 +452,7 @@ func iscsiSendTargets(ctx context.Context, portal, iface, iqn string) error {
 		after, _ := iscsiNodeRecords(ctx)
 		for _, r := range after {
 			if r.target != iqn && !slices.Contains(before, r) {
-				iscsiDeleteRecord(ctx, r)
+				m.iscsiDeleteRecord(ctx, r)
 			}
 		}
 	}
@@ -485,9 +494,9 @@ func iscsiNodeRecords(ctx context.Context) ([]iscsiRecord, error) {
 	return recs, nil
 }
 
-func iscsiDeleteRecord(ctx context.Context, r iscsiRecord) {
+func (m *LinuxMounter) iscsiDeleteRecord(ctx context.Context, r iscsiRecord) {
 	if out, err := iscsiadm(ctx, "-m", "node", "-T", r.target, "-p", r.portal, "-o", "delete").CombinedOutput(); err != nil {
-		log.Printf("iscsiadm delete the record of %s at %s: %v (%s)", r.target, r.portal, err, strings.TrimSpace(string(out)))
+		m.log().Warn("iSCSI node record not deleted", "target", r.target, "portal", r.portal, "err", err, "output", strings.TrimSpace(string(out)))
 	}
 }
 
@@ -502,13 +511,13 @@ const csiTargetPrefix = "iqn.2026-11.io.velocor:csi-"
 func (m *LinuxMounter) PruneISCSIRecords(ctx context.Context) {
 	sessions, err := listISCSISessions(ctx)
 	if err != nil {
-		log.Printf("iSCSI node records not pruned: %v", err)
+		m.log().Warn("iSCSI node records not pruned", "err", err)
 		return
 	}
 	recs, err := iscsiNodeRecords(ctx)
 	if err != nil {
 		if !errors.Is(err, exec.ErrNotFound) && exitCode(err) != 127 { // no iscsiadm: an NVMe-only node
-			log.Printf("iSCSI node records not pruned: %v", err)
+			m.log().Warn("iSCSI node records not pruned", "err", err)
 		}
 		return
 	}
@@ -518,11 +527,11 @@ func (m *LinuxMounter) PruneISCSIRecords(ctx context.Context) {
 			slices.ContainsFunc(sessions, func(s iscsiSession) bool { return s.Target == r.target }) {
 			continue
 		}
-		iscsiDeleteRecord(ctx, r)
+		m.iscsiDeleteRecord(ctx, r)
 		n++
 	}
 	if n > 0 {
-		log.Printf("deleted %d iSCSI node records of Velocor targets this node has no session with", n)
+		m.log().Info("deleted iSCSI node records of Velocor targets this node has no session with", "records", n)
 	}
 }
 

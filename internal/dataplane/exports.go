@@ -26,6 +26,11 @@ var ErrNoInitiators = errors.New("export has no initiators; add an initiator gro
 
 var exportLocks sync.Map // export ID -> *sync.Mutex
 
+// ForgetExportLocks drops every export lock, as a restarted velod starts without any. Only for
+// tests that simulate a restart in one process (T-1), where a request killed while holding one
+// would otherwise keep it.
+func ForgetExportLocks() { exportLocks.Clear() }
+
 func lockExport(id string) func() {
 	m, _ := exportLocks.LoadOrStore(id, &sync.Mutex{})
 	mu := m.(*sync.Mutex)

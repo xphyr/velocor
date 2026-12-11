@@ -73,6 +73,10 @@ func TestRestoreRoundTrip(t *testing.T) {
 	if err := st.CreatePortal(&store.Portal{ID: "pt1", Name: "before", Protocol: store.ExportProtocolNVMeoFTCP, IPAddress: "10.0.0.1", Port: 4420}); err != nil {
 		t.Fatal(err)
 	}
+	// A change in progress when the backup was taken (T-1): not undone after a restore.
+	if err := st.PutIntent(&store.Intent{ID: "i1", Kind: store.IntentCreateVolumes, Names: []string{"lvs_x/vol-y"}, Run: "r"}); err != nil {
+		t.Fatal(err)
+	}
 	b, err := m.Take(KindManual)
 	if err != nil {
 		t.Fatal(err)
@@ -102,6 +106,9 @@ func TestRestoreRoundTrip(t *testing.T) {
 	defer func() { _ = st2.Close() }()
 	if p, err := st2.GetPortal("pt1"); err != nil || p.Name != "before" {
 		t.Fatalf("restored portal: %+v %v", p, err)
+	}
+	if in, err := st2.ListIntents(); err != nil || len(in) != 0 {
+		t.Fatalf("a restored database keeps no intents: %+v %v", in, err)
 	}
 	if _, err := os.Stat(PendingRestorePath(m.DBPath)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("the staged restore must be consumed")

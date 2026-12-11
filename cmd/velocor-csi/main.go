@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"flag"
-	"log"
+	"log/slog"
 	"os"
 	"os/signal"
 	"syscall"
@@ -14,7 +14,18 @@ import (
 	"github.com/velocor/velocor/internal/version"
 )
 
+// logger is the driver's: text on stderr, as Kubernetes collects it. slog's default too, for
+// anything that logs without being given it.
+var logger = slog.New(slog.NewTextHandler(os.Stderr, nil))
+
+// fatal logs an error that ends the driver and exits.
+func fatal(msg string, args ...any) {
+	logger.Error(msg, args...)
+	os.Exit(1)
+}
+
 func main() {
+	slog.SetDefault(logger)
 	// `velocor-csi storageprofile <class>...`: run by the Helm chart's hook Job, not a driver.
 	if len(os.Args) > 1 && os.Args[1] == "storageprofile" {
 		runStorageProfile(os.Args[2:])
@@ -43,11 +54,11 @@ func main() {
 	var client csi.VelocorClient
 	if *apiURL != "" {
 		if *insecure {
-			log.Printf("WARNING: TLS verification of %s is disabled; the API token can be intercepted", *apiURL)
+			logger.Warn("TLS verification of the Velocor API is disabled; the API token can be intercepted", "endpoint", *apiURL)
 		}
 		c, err := csi.NewHTTPClientWithCA(*apiURL, *token, *insecure, *caCert)
 		if err != nil {
-			log.Fatalf("init velocor client: %v", err)
+			fatal("init velocor client", "err", err)
 		}
 		client = c
 	}
@@ -55,10 +66,10 @@ func main() {
 	// Optional: CHAP is off unless the chart's chap.enabled sets these.
 	creds, err := csi.CredentialsFromEnv()
 	if err != nil {
-		log.Fatalf("init velocor-csi: %v", err)
+		fatal("init velocor-csi: CHAP credentials", "err", err)
 	}
 	if creds.User != "" {
-		log.Printf("nodes authenticate: CHAP user %q, mutual %t", creds.User, creds.MutualUser != "")
+		logger.Info("nodes authenticate with CHAP", "user", creds.User, "mutual", creds.MutualUser != "")
 	}
 
 	// Real host identities (node.identity=host): the node reports its names before it registers
@@ -66,7 +77,7 @@ func main() {
 	m := csi.DriverMode(*mode)
 	idMode := csi.IdentityMode(*identity)
 	if idMode != csi.IdentityHost && idMode != csi.IdentityDerived {
-		log.Fatalf("init velocor-csi: --node-identity %q: want host or derived", *identity)
+		fatal("init velocor-csi: --node-identity wants host or derived", "node_identity", *identity)
 	}
 	var hostID csi.HostIdentity
 	var nodeIDs csi.NodeIdentities
@@ -77,10 +88,10 @@ func main() {
 		hostID, notes = csi.ReadHostIdentity("/")
 		if idMode == csi.IdentityHost {
 			for _, n := range notes {
-				log.Printf("node identity: %s (that protocol uses the derived name)", n)
+				logger.Warn("node identity: that protocol uses the derived name", "note", n)
 			}
 			if m == csi.ModeNode {
-				csi.PublishNodeIdentityRetrying(context.Background(), *namespace, *nodeID, hostID)
+				csi.PublishNodeIdentityRetrying(context.Background(), logger, *namespace, *nodeID, hostID)
 			}
 		}
 	}
@@ -88,12 +99,13 @@ func main() {
 		if m == csi.ModeController {
 			ids, err := csi.NewKubeNodeIdentities(*namespace)
 			if err != nil {
-				log.Fatalf("init velocor-csi: node identities: %v (or set --node-identity=derived)", err)
+				fatal("init velocor-csi: node identities (or set --node-identity=derived)", "err", err)
 			}
+			ids.Logger = logger
 			nodeIDs = ids
 		}
 	}
-	log.Printf("nodes connect under %s names", idMode)
+	logger.Info("nodes connect under their names", "names", idMode)
 
 	drv, err := csi.NewDriver(csi.DriverConfig{
 		DriverName: *driverName,
@@ -108,22 +120,23 @@ func main() {
 		HostIdentity:     hostID,
 		NodeIdentities:   nodeIDs,
 		KubeletDir:       *kubelet,
+		Logger:           logger,
 	})
 	if err != nil {
-		log.Fatalf("init velocor-csi: %v", err)
+		fatal("init velocor-csi", "err", err)
 	}
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 	go func() {
 		<-sigCh
-		log.Printf("shutting down velocor-csi")
+		logger.Info("shutting down velocor-csi")
 		drv.Stop()
 	}()
 
-	log.Printf("starting velocor-csi %s (mode=%s, endpoint=%s, node=%s)", version.Version, *mode, *endpoint, *nodeID)
+	logger.Info("starting velocor-csi", "version", version.Version, "mode", *mode, "endpoint", *endpoint, "node", *nodeID)
 	if err := drv.Run(); err != nil {
-		log.Fatalf("velocor-csi failed: %v", err)
+		fatal("velocor-csi failed", "err", err)
 	}
 }
 
@@ -146,11 +159,11 @@ func hostnameOr(fallback string) string {
 func runStorageProfile(classes []string) {
 	spec := os.Getenv("STORAGEPROFILE_SPEC")
 	if len(classes) == 0 || spec == "" {
-		log.Fatalf("usage: STORAGEPROFILE_SPEC='{...}' velocor-csi storageprofile <storageclass>...")
+		fatal("usage: STORAGEPROFILE_SPEC='{...}' velocor-csi storageprofile <storageclass>...")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	if err := csi.ApplyStorageProfiles(ctx, classes, json.RawMessage(spec)); err != nil {
-		log.Fatalf("storageprofile: %v", err)
+	if err := csi.ApplyStorageProfiles(ctx, logger, classes, json.RawMessage(spec)); err != nil {
+		fatal("storageprofile", "err", err)
 	}
 }

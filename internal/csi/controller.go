@@ -6,7 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"slices"
@@ -43,6 +43,17 @@ type ControllerServer struct {
 	// identities: where nodes report their own names (hostidentity.go); nil: derived names.
 	identities NodeIdentities
 	warned     warnOnce
+	logger     *slog.Logger // the driver's (SetLogger); nil: slog's default
+}
+
+// SetLogger gives the controller the driver's logger.
+func (s *ControllerServer) SetLogger(l *slog.Logger) { s.logger = l }
+
+func (s *ControllerServer) log() *slog.Logger {
+	if s.logger != nil {
+		return s.logger
+	}
+	return slog.Default()
 }
 
 // NewControllerServer creates a CSI ControllerServer.
@@ -244,7 +255,7 @@ func (s *ControllerServer) createFromSource(ctx context.Context, name string, re
 			// Don't keep the intermediate snapshot: a retry takes a new one. (If the clone was made
 			// after all, deleting it waits for the clone.)
 			if derr := s.client.DeleteStepSnapshot(context.WithoutCancel(ctx), snap.ID); derr != nil && !isNotFoundErr(derr) {
-				log.Printf("clone of volume %s: snapshot %s left behind: %v", srcVolID, snap.ID, derr)
+				s.log().Warn("clone left its intermediate snapshot behind", "source_volume", srcVolID, "snapshot", snap.ID, "err", derr)
 			}
 			return nil, mapAPIError(err)
 		}
@@ -881,8 +892,8 @@ func (s *ControllerServer) ensureNodeHost(ctx context.Context, nodeID, hostName 
 		}
 		if n > 0 {
 			if s.warned.should(nodeID + "/keep-names") {
-				log.Printf("node %s keeps NVMe host %q and iSCSI initiator %q until its %d Velocor volume(s) detach; then it moves to %q and %q",
-					nodeID, host.HostNQN, host.InitiatorIQN, n, want.HostNQN, want.InitiatorIQN)
+				s.log().Info("node keeps its names until its Velocor volumes detach", "node", nodeID, "volumes", n,
+					"host_nqn", host.HostNQN, "initiator_iqn", host.InitiatorIQN, "next_host_nqn", want.HostNQN, "next_initiator_iqn", want.InitiatorIQN)
 			}
 			return host, nil
 		}
@@ -893,7 +904,8 @@ func (s *ControllerServer) ensureNodeHost(ctx context.Context, nodeID, hostName 
 	if host == nil {
 		return s.client.CreateHost(ctx, hostName, want.HostNQN, want.InitiatorIQN, "")
 	}
-	log.Printf("node %s: NVMe host %q -> %q, iSCSI initiator %q -> %q", nodeID, host.HostNQN, want.HostNQN, host.InitiatorIQN, want.InitiatorIQN)
+	s.log().Info("node names changed", "node", nodeID, "host_nqn", want.HostNQN, "was_host_nqn", host.HostNQN,
+		"initiator_iqn", want.InitiatorIQN, "was_initiator_iqn", host.InitiatorIQN)
 	return s.client.UpdateHost(ctx, host.ID, want.HostNQN, want.InitiatorIQN)
 }
 
@@ -913,7 +925,7 @@ func (s *ControllerServer) wantNames(ctx context.Context, nodeID, hostName strin
 	mine, ok := all[nodeID]
 	if !ok {
 		if s.warned.should(nodeID + "/unreported") {
-			log.Printf("node %s hasn't reported its identity (yet); it uses the derived names", nodeID)
+			s.log().Info("node hasn't reported its identity (yet); it uses the derived names", "node", nodeID)
 		}
 		return want, nil
 	}
@@ -997,7 +1009,7 @@ func (s *ControllerServer) warn(ctx context.Context, nodeID, reason, msg string)
 	if !s.warned.should(nodeID + "/" + reason + "/" + msg) {
 		return
 	}
-	log.Printf("node %s: %s", nodeID, msg)
+	s.log().Warn(msg, "node", nodeID, "reason", reason)
 	if ids := s.nodeIdentities(); ids != nil {
 		ids.Warn(ctx, nodeID, reason, msg)
 	}

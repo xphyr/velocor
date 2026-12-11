@@ -61,6 +61,8 @@ type Plane struct {
 	// Secrets opens initiator groups' credentials for the targets; without it, exports whose
 	// initiators must authenticate fail (and those without credentials work as ever).
 	Secrets *secrets.Box
+	// Logger gets what the plane notes beside its answers (velod's logger; nil: slog's default).
+	Logger *slog.Logger
 	// StateDir, if set, keeps the scrubs started (scrubs.json) across velod restarts; md itself
 	// keeps only its last action. A directory cleared at boot (/run/velocor), as md's is.
 	StateDir string
@@ -123,6 +125,13 @@ func New(k *kernel.Plane, hw *hardware.Manager) *Plane {
 	return &Plane{k: k, hw: hw, MetadataGrowAt: 50, waiting: map[string]kernel.ExaminedArray{}, scrubs: map[string]*scrubRun{}}
 }
 
+func (p *Plane) log() *slog.Logger {
+	if p.Logger != nil {
+		return p.Logger
+	}
+	return slog.Default()
+}
+
 // tagged keeps an error's text while also matching a dataplane error.
 type tagged struct {
 	err  error
@@ -168,7 +177,11 @@ func (p *Plane) Settle(ctx context.Context, claimed []string) error {
 	if err := p.k.LoadTargetModules(ctx); err != nil {
 		return fmt.Errorf("load target modules: %w", err)
 	}
-	// First: mdadm reads every block device below, which would wait forever on a suspended one.
+	// First, as I/O to a suspended device waits forever: LVs an LVM command was killed in the
+	// middle of changing, then wrappers a group snapshot was.
+	if err := p.resumeLVs(ctx); err != nil {
+		return err
+	}
 	if err := p.resumeWrappers(ctx); err != nil {
 		return err
 	}
@@ -229,10 +242,10 @@ func (p *Plane) restoreParityLogs() {
 			continue
 		}
 		if err := p.k.SetConsistencyPolicy(name, "ppl"); err != nil {
-			slog.Warn("cannot turn the partial parity log back on", "array", name, "policy", st.ConsistencyPolicy, "err", err)
+			p.log().Warn("cannot turn the partial parity log back on", "array", name, "policy", st.ConsistencyPolicy, "err", err)
 			continue
 		}
-		slog.Info("partial parity log turned back on", "array", name, "was", st.ConsistencyPolicy)
+		p.log().Info("partial parity log turned back on", "array", name, "was", st.ConsistencyPolicy)
 	}
 }
 
@@ -256,14 +269,14 @@ func allActive(lvs []kernel.LV, vg string) bool {
 // are claimed but in none, when nothing about them changed.
 const examineEvery = time.Minute
 
-// assembleArrays assembles the arrays on the claimed disks. Looking for them reads every block
-// device (mdadm --examine --scan), so not when every claimed disk is in a running array, nor again
-// when the others are the same as when the last look found nothing to do.
+// assembleArrays assembles the arrays on the claimed disks. Looking for them reads the md metadata
+// of the claimed disks in no array (mdadm --examine), so not when every claimed disk is in a
+// running array, nor again when the others are the same as when the last look found nothing to do.
 func (p *Plane) assembleArrays(ctx context.Context, claimed []string) error {
 	running := p.k.ListArrays()
 	slices.Sort(running)
 	owned := map[string]bool{}
-	var idle []string
+	var idle, idleDevs []string
 	for _, h := range claimed {
 		k := kernelName(h)
 		if k == "" || owned[k] {
@@ -272,6 +285,7 @@ func (p *Plane) assembleArrays(ctx context.Context, claimed []string) error {
 		owned[k] = true
 		if !p.k.ArrayMemberOf(k) {
 			idle = append(idle, k+":"+p.k.DiskSeq(k))
+			idleDevs = append(idleDevs, filepath.Join(p.k.DevRoot, k))
 		}
 	}
 	slices.Sort(idle)
@@ -283,7 +297,7 @@ func (p *Plane) assembleArrays(ctx context.Context, claimed []string) error {
 		return nil
 	}
 	at := time.Now()
-	examined, err := p.k.ExamineArrays(ctx)
+	examined, err := p.k.ExamineArrays(ctx, idleDevs)
 	if err != nil {
 		return fmt.Errorf("examine md metadata: %w", err)
 	}
@@ -320,6 +334,27 @@ func (p *Plane) assembleArrays(ctx context.Context, claimed []string) error {
 	p.waiting = waiting
 	p.examinedKey, p.examinedAt = key, at
 	p.mu.Unlock()
+	return nil
+}
+
+// resumeLVs resumes the LVs of velod's volume groups that an LVM command left suspended, killed
+// with velod in the middle of a snapshot or a change (kernel.ResumeSuspendedLVs).
+func (p *Plane) resumeLVs(ctx context.Context) error {
+	vgs, err := p.k.ListVGs(ctx)
+	if err != nil {
+		return fmt.Errorf("list volume groups: %w", err)
+	}
+	names := make([]string, 0, len(vgs))
+	for _, vg := range vgs {
+		names = append(names, vg.Name)
+	}
+	resumed, err := p.k.ResumeSuspendedLVs(ctx, names)
+	if len(resumed) > 0 {
+		p.log().Warn("resumed volumes an interrupted LVM command left suspended", "volumes", resumed)
+	}
+	if err != nil {
+		return fmt.Errorf("resume suspended volumes: %w", err)
+	}
 	return nil
 }
 

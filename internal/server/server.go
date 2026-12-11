@@ -215,11 +215,13 @@ func (s *Server) Handler() http.Handler {
 			// call acts on a state it no longer knows. Data-plane calls carry their own timeouts.
 			r = r.WithContext(context.WithoutCancel(r.Context()))
 		}
+		rw := &requestWriter{ResponseWriter: w}
 		if s.audit != nil && audited(r) {
-			s.serveAudited(w, r, s.mux.ServeHTTP)
-			return
+			s.serveAudited(rw, r, s.mux.ServeHTTP)
+		} else {
+			s.mux.ServeHTTP(rw, r)
 		}
-		s.mux.ServeHTTP(w, r)
+		s.logServerError(rw, r)
 	})
 }
 
@@ -1155,7 +1157,7 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 	// empty body.
 	b, err := json.Marshal(payload)
 	if err != nil {
-		slog.Error("encoding a response failed", "err", err)
+		noteError(w, fmt.Errorf("encode the response: %w", err))
 		status = http.StatusInternalServerError
 		b, _ = json.Marshal(map[string]any{"error": "encoding the response failed: " + err.Error()})
 	}
@@ -1186,6 +1188,7 @@ func writeError(w http.ResponseWriter, err error) {
 	case errors.Is(err, dataplane.ErrCBTUnsupported):
 		status = http.StatusNotImplemented
 	}
+	noteError(w, err)
 	writeJSON(w, status, map[string]any{
 		"error": err.Error(),
 	})

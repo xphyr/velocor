@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -25,6 +26,9 @@ type Plane struct {
 	InventoryTTL time.Duration
 
 	inv inventory
+	// lvmMu is held shared by every LVM command that changes something, and alone by
+	// ResumeSuspendedLVs: what it finds suspended then is no command's work in progress.
+	lvmMu sync.RWMutex
 }
 
 // New returns a Plane on this host's /sys and /dev.
@@ -436,10 +440,14 @@ type ExaminedArray struct {
 	Found   []string // members present, as device paths
 }
 
-// ExamineArrays reads every block device's md metadata and returns the arrays it describes,
-// running or not.
-func (p *Plane) ExamineArrays(ctx context.Context) ([]ExaminedArray, error) {
-	out, err := p.Run.Run(ctx, "mdadm", "--examine", "--scan", "--verbose", "--config=partitions")
+// ExamineArrays reads the md metadata of the devices and returns the arrays it describes, running
+// or not. Only the devices given: reading every block device (--config=partitions) waits forever
+// on one that is suspended, such as a volume an LVM command was killed in the middle of changing.
+func (p *Plane) ExamineArrays(ctx context.Context, devices []string) ([]ExaminedArray, error) {
+	if len(devices) == 0 {
+		return nil, nil
+	}
+	out, err := p.Run.Run(ctx, "mdadm", append([]string{"--examine", "--scan", "--verbose"}, devices...)...)
 	if err != nil {
 		return nil, err
 	}

@@ -12,7 +12,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -121,6 +121,15 @@ type NodeIdentities interface {
 type KubeNodeIdentities struct {
 	k         *kubeClient
 	namespace string
+	// Logger: the driver's (nil: slog's default).
+	Logger *slog.Logger
+}
+
+func (n *KubeNodeIdentities) log() *slog.Logger {
+	if n.Logger != nil {
+		return n.Logger
+	}
+	return slog.Default()
 }
 
 // NewKubeNodeIdentities uses the pod's service account; namespace is the driver's.
@@ -177,7 +186,7 @@ func (n *KubeNodeIdentities) Warn(ctx context.Context, nodeID, reason, message s
 	}
 	body, _ := json.Marshal(ev)
 	if code, err := n.k.do(ctx, http.MethodPost, "/api/v1/namespaces/"+url.PathEscape(n.namespace)+"/events", "application/json", body); err != nil || code >= 300 {
-		log.Printf("node %s: can't record event %s (HTTP %d %v): %s", nodeID, reason, code, err, message)
+		n.log().Warn("can't record an event on the node", "node", nodeID, "reason", reason, "http_status", code, "err", err, "message", message)
 	}
 }
 
@@ -237,20 +246,20 @@ func publishNodeIdentity(ctx context.Context, k *kubeClient, namespace, nodeID s
 // PublishNodeIdentityRetrying publishes the node's identity before the node registers with the
 // kubelet, retrying for up to two minutes; after that it keeps trying in the background, and
 // until it succeeds the controller uses the derived names (which are always safe).
-func PublishNodeIdentityRetrying(ctx context.Context, namespace, nodeID string, id HostIdentity) {
+func PublishNodeIdentityRetrying(ctx context.Context, logger *slog.Logger, namespace, nodeID string, id HostIdentity) {
 	try := func() bool {
 		c, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 		err := PublishNodeIdentity(c, namespace, nodeID, id)
 		if err != nil {
-			log.Printf("node identity: %v", err)
+			logger.Warn("node identity not reported", "err", err)
 		}
 		return err == nil
 	}
 	deadline := time.Now().Add(identityRetryTime)
 	for delay := time.Second; ; delay = min(delay*2, 30*time.Second) {
 		if try() {
-			log.Printf("node identity reported: NVMe %q, iSCSI %q", id.HostNQN, id.InitiatorIQN)
+			logger.Info("node identity reported", "host_nqn", id.HostNQN, "initiator_iqn", id.InitiatorIQN)
 			return
 		}
 		if time.Now().After(deadline) {
@@ -258,7 +267,7 @@ func PublishNodeIdentityRetrying(ctx context.Context, namespace, nodeID string, 
 		}
 		time.Sleep(delay)
 	}
-	log.Printf("node identity not reported yet; registering anyway (the derived names apply until it is), still trying")
+	logger.Warn("node identity not reported yet; registering anyway (the derived names apply until it is), still trying")
 	go func() {
 		for !try() {
 			select {
@@ -267,7 +276,7 @@ func PublishNodeIdentityRetrying(ctx context.Context, namespace, nodeID string, 
 			case <-time.After(time.Minute):
 			}
 		}
-		log.Printf("node identity reported: NVMe %q, iSCSI %q", id.HostNQN, id.InitiatorIQN)
+		logger.Info("node identity reported", "host_nqn", id.HostNQN, "initiator_iqn", id.InitiatorIQN)
 	}()
 }
 

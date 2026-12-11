@@ -122,7 +122,7 @@ func TestControllerGivesNodesCredentials(t *testing.T) {
 func TestISCSILoginSetsCHAP(t *testing.T) {
 	dir := fakeISCSIAdmConfig(t)
 	c, _ := NodeCredentials("csi", "csi-secret-1234", "appliance", "appliance-secret-1")
-	if err := iscsiLogin(context.Background(), "10.0.0.1:3260", "iqn.t:vol-1", "velocor-x", c); err != nil {
+	if err := (&LinuxMounter{}).iscsiLogin(context.Background(), "10.0.0.1:3260", "iqn.t:vol-1", "velocor-x", c); err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"node.session.auth.authmethod -v CHAP", "node.session.auth.username -v csi", "node.session.auth.password -v csi-secret-1234",
@@ -131,7 +131,7 @@ func TestISCSILoginSetsCHAP(t *testing.T) {
 			t.Errorf("no %q", want)
 		}
 	}
-	if err := iscsiLogin(context.Background(), "10.0.0.1:3260", "iqn.t:vol-2", "velocor-x", chap.Credentials{}); err != nil {
+	if err := (&LinuxMounter{}).iscsiLogin(context.Background(), "10.0.0.1:3260", "iqn.t:vol-2", "velocor-x", chap.Credentials{}); err != nil {
 		t.Fatal(err)
 	}
 	if fakeCalls(t, dir, "-T iqn.t:vol-2 -p 10.0.0.1:3260 -I velocor-x -o update -n node.session.auth.authmethod -v None") != 1 ||

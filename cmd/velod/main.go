@@ -64,6 +64,9 @@ func main() {
 	}
 
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	// Anything that logs without being given the logger (slog's package functions, a library)
+	// still goes through it.
+	slog.SetDefault(logger)
 	logger.Info("starting velod control plane",
 		"version", version.Version,
 		"commit", version.Commit,
@@ -126,6 +129,7 @@ func main() {
 		logger.Warn("state directory not created", "path", *runDir, "err", err)
 	}
 	dp.StateDir = *runDir
+	dp.Logger = logger
 	// Initiator groups' secrets are sealed with a key beside the database, never in it, so
 	// configuration backups hold none in a usable form (internal/secrets).
 	box, err := secrets.Open(filepath.Join(filepath.Dir(*dbPath), "secrets.key"))
@@ -169,7 +173,7 @@ func main() {
 		if *insecureHTTP {
 			scheme = "http"
 		}
-		mon = &monitoring.Manager{Dir: *monitoringDir, MetricsURL: scheme + "://" + monitoring.LocalTarget(*listenAddr) + "/metrics"}
+		mon = &monitoring.Manager{Dir: *monitoringDir, MetricsURL: scheme + "://" + monitoring.LocalTarget(*listenAddr) + "/metrics", Logger: logger}
 	}
 	// The audit log is its own file: a database restore must not roll it back (A-1).
 	auditLog, auditErr := audit.Open(filepath.Join(filepath.Dir(*dbPath), "audit.db"))

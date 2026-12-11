@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Run the kernel data plane's root integration tests (internal/kernel, internal/dataplane/kernelplane;
-# build tag kernelintegration) in a throwaway Fedora Cloud VM under KVM, without root on the host.
+# Run the kernel data plane's root integration tests (internal/kernel, internal/dataplane/kernelplane,
+# and the CSI driver on it, internal/csi; build tag kernelintegration) in a throwaway Fedora Cloud
+# VM under KVM, without root on the host.
 #
 # CI's runners boot kernels whose extra modules (dm-dust, nvmet, LIO) aren't installable, and the
 # tests need root anyway: a Fedora VM has the appliance's kernel family and tools. Needs /dev/kvm,
@@ -9,7 +10,7 @@
 # Usage: hack/kernel-tests-vm.sh [go test -run filter]
 # Environment:
 #   GO=go                     Go toolchain used to build the test binaries
-#   KERNEL_TEST_BIN, KERNELPLANE_TEST_BIN   prebuilt test binaries (skip the build)
+#   KERNEL_TEST_BIN, KERNELPLANE_TEST_BIN, CSI_TEST_BIN   prebuilt test binaries (skip the build)
 #   CACHE_DIR=~/.cache/velocor-kernel-tests the downloaded image is kept here
 #   KEEP=1                    leave the VM and its directory (for debugging)
 set -euo pipefail
@@ -38,13 +39,15 @@ cleanup() {
 trap cleanup EXIT
 
 # 1. Test binaries (static: the VM has no Go).
-if [[ -z ${KERNEL_TEST_BIN:-} || -z ${KERNELPLANE_TEST_BIN:-} ]]; then
+if [[ -z ${KERNEL_TEST_BIN:-} || -z ${KERNELPLANE_TEST_BIN:-} || -z ${CSI_TEST_BIN:-} ]]; then
   log "building the test binaries"
   (cd "$ROOT" && CGO_ENABLED=0 "${GO:-go}" test -c -tags kernelintegration -o "$WORK/kernel.test" ./internal/kernel)
   (cd "$ROOT" && CGO_ENABLED=0 "${GO:-go}" test -c -tags kernelintegration -o "$WORK/kernelplane.test" ./internal/dataplane/kernelplane)
+  (cd "$ROOT" && CGO_ENABLED=0 "${GO:-go}" test -c -tags kernelintegration -o "$WORK/csi.test" ./internal/csi)
 else
   cp "$KERNEL_TEST_BIN" "$WORK/kernel.test"
   cp "$KERNELPLANE_TEST_BIN" "$WORK/kernelplane.test"
+  cp "$CSI_TEST_BIN" "$WORK/csi.test"
 fi
 
 # 2. The image.
@@ -91,19 +94,22 @@ done
 log "installing the storage tools in the VM"
 # shellcheck disable=SC2016 # runs in the VM
 "${SSH[@]}" 'set -e; k=$(uname -r); echo "kernel $k"
-  sudo dnf install -q -y mdadm lvm2 device-mapper-persistent-data nvme-cli iscsi-initiator-utils iproute \
+  sudo dnf install -q -y mdadm lvm2 device-mapper-persistent-data nvme-cli iscsi-initiator-utils iproute e2fsprogs xfsprogs \
     "kernel-modules-$k" "kernel-modules-extra-$k" >/dev/null
   sudo modprobe -a raid1 dm_thin_pool dm_dust nvmet nvmet-tcp nvme-tcp target_core_mod target_core_iblock iscsi_target_mod iscsi_tcp'
 
 # 5. The tests: internal/kernel's unit tests read testdata/ next to the binary.
-tar -C "$WORK" -cf - kernel.test kernelplane.test | "${SSH[@]}" 'mkdir -p kt && tar -C kt -xf -'
+tar -C "$WORK" -cf - kernel.test kernelplane.test csi.test | "${SSH[@]}" 'mkdir -p kt && tar -C kt -xf -'
 tar -C "$ROOT/internal/kernel" -cf - testdata | "${SSH[@]}" 'tar -C kt -xf -'
 run=()
 [[ -n $RUN_FILTER ]] && run=(-test.run "$RUN_FILTER")
 rc=0
-for t in kernel kernelplane; do
+for t in kernel kernelplane csi; do
   log "running $t.test"
-  "${SSH[@]}" "cd kt && sudo ./$t.test -test.v -test.timeout 25m ${run[*]@Q}" || rc=1
+  r=("${run[@]}")
+  # The CSI package's other tests run without root in `go test`; here only those on the kernel.
+  [[ $t == csi && -z $RUN_FILTER ]] && r=(-test.run 'OnKernel')
+  "${SSH[@]}" "cd kt && sudo ./$t.test -test.v -test.timeout 25m ${r[*]@Q}" || rc=1
 done
 # shellcheck disable=SC2016 # runs in the VM
 "${SSH[@]}" 'echo "left behind: md=$(ls /dev/md 2>/dev/null | wc -l) loops=$(sudo losetup -a | wc -l)"' || true

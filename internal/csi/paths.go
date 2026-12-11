@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log"
 	"net"
 	"os"
 	"path/filepath"
@@ -139,7 +138,7 @@ func (s *NodeServer) repairVolume(ctx context.Context, v stagedVolume) {
 	defer cancel()
 	added, err := s.mounter.RepairPaths(rctx, meta.PublishContext, meta.DevicePath, id)
 	for _, a := range added {
-		log.Printf("volume %s: path through %s added", v.id, a)
+		s.log().Info("path added", "volume", v.id, "through", a)
 	}
 	s.notePathError(v.id, err)
 }
@@ -157,7 +156,7 @@ func (s *NodeServer) notePathError(volumeID string, err error) {
 		return
 	}
 	s.pathErrs[volumeID] = err.Error()
-	log.Printf("volume %s: missing paths not connected (tried again every %v): %v", volumeID, pathRepairInterval, err)
+	s.log().Warn("missing paths not connected", "volume", volumeID, "retry_every", pathRepairInterval, "err", err)
 }
 
 // RepairPaths connects the portals of a staged volume that it has no path through, and returns
@@ -194,7 +193,7 @@ func (m *LinuxMounter) RepairPaths(ctx context.Context, publishCtx map[string]st
 			portal := iscsiPortalAddr(a.ip, a.port)
 			// Probed first (iscsiDiscover), so a portal still down costs seconds, not iscsiadm's
 			// retries. multipathd adds the new disk to the volume's map: it knows the WWID.
-			if err := iscsiLogin(ctx, portal, iqn, iface, m.Auth); err != nil {
+			if err := m.iscsiLogin(ctx, portal, iqn, iface, m.Auth); err != nil {
 				errs = append(errs, err)
 				continue
 			}
